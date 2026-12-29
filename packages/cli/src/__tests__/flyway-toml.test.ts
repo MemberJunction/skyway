@@ -431,5 +431,63 @@ describe('TranslateFlywayToml', () => {
         'flyway.url contains integratedSecurity=true. Skyway does not support Windows integrated authentication — replace with a SQL login (`user`/`password`) in `[environments.X]`, or use a SQL Server user.'
       );
     });
+
+    it('includes file context and workaround for unsupported JDBC URL schemes when auto-discovered', () => {
+      let autoErr = '';
+      try {
+        TranslateFlywayToml(
+          {
+            environments: {
+              default: {
+                url: 'jdbc:postgresql://pguser:TOP_SECRET_PW@localhost:5432/app',
+              },
+            },
+          },
+          {
+            fileName: 'flyway.toml',
+            filePath: '/repo/flyway.toml',
+            autoDiscovered: true,
+          }
+        );
+      } catch (err) {
+        autoErr = err instanceof Error ? err.message : String(err);
+      }
+      expect(autoErr).toContain('jdbc:postgresql://');
+      expect(autoErr).toContain('only jdbc:sqlserver:// URLs are supported');
+      expect(autoErr).toContain('auto-discovered');
+      expect(autoErr).toContain('/repo/flyway.toml');
+      expect(autoErr).toContain('[environments.default].url');
+      expect(autoErr).toContain('skyway.json');
+      expect(autoErr).toContain('--config');
+      expect(autoErr).not.toContain('TOP_SECRET_PW');
+
+      let explicitErr = '';
+      try {
+        TranslateFlywayToml(
+          {
+            environments: {
+              dev: {
+                url: 'jdbc:postgresql://localhost:5432/app',
+              },
+            },
+            flyway: {
+              environment: 'dev',
+            },
+          },
+          {
+            fileName: 'flyway.toml',
+            filePath: '/repo/flyway.toml',
+            autoDiscovered: false,
+          }
+        );
+      } catch (err) {
+        explicitErr = err instanceof Error ? err.message : String(err);
+      }
+      expect(explicitErr).toContain('jdbc:postgresql://');
+      expect(explicitErr).toContain('only jdbc:sqlserver:// URLs are supported');
+      expect(explicitErr).toContain('/repo/flyway.toml');
+      expect(explicitErr).toContain('[environments.dev].url');
+      expect(explicitErr).not.toContain('auto-discovered');
+    });
   });
 });

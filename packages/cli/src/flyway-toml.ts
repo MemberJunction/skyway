@@ -10,7 +10,11 @@ import {
   MigrationConfig,
   TransactionMode,
 } from '@memberjunction/skyway-core';
-import { ParseJdbcSqlServerUrl } from './jdbc-url';
+import {
+  ParseJdbcSqlServerUrl,
+  ParsedJdbcSqlServerUrl,
+  UnsupportedJdbcUrlSchemeError,
+} from './jdbc-url';
 
 /**
  * Partial Skyway configuration returned by config file loaders before
@@ -34,6 +38,12 @@ export interface FlywayTomlTranslateOptions {
 
   /** Originating filename used in diagnostic messages (defaults to `'flyway.toml'`) */
   fileName?: string;
+
+  /** Resolved path to the originating config file, if known */
+  filePath?: string;
+
+  /** Whether the file was loaded via automatic discovery rather than `--config` */
+  autoDiscovered?: boolean;
 }
 
 /**
@@ -124,6 +134,8 @@ export function TranslateFlywayToml(
     activeEnvRaw,
     activeEnvName,
     fileName,
+    options?.filePath,
+    options?.autoDiscovered ?? false,
     warn,
     explicitDefaultSchema
   );
@@ -151,6 +163,8 @@ function translateEnvironmentBlock(
   envBlock: Record<string, unknown>,
   envName: string,
   fileName: string,
+  filePath: string | undefined,
+  autoDiscovered: boolean,
   warn: (message: string) => void,
   explicitDefaultSchema: string | undefined
 ): Partial<DatabaseConfig> | undefined {
@@ -165,7 +179,21 @@ function translateEnvironmentBlock(
             `Invalid [environments.${envName}].url in ${fileName}: expected a string.`
           );
         }
-        const parsedUrl = ParseJdbcSqlServerUrl(value);
+        let parsedUrl: ParsedJdbcSqlServerUrl;
+        try {
+          parsedUrl = ParseJdbcSqlServerUrl(value);
+        } catch (err) {
+          if (err instanceof UnsupportedJdbcUrlSchemeError) {
+            throw formatUnsupportedJdbcUrlError(
+              err,
+              envName,
+              fileName,
+              filePath,
+              autoDiscovered
+            );
+          }
+          throw err;
+        }
         for (const urlWarning of parsedUrl.Warnings) {
           warn(urlWarning);
         }
@@ -422,6 +450,28 @@ function extractFirstSchemaName(value: unknown): string | undefined {
     }
   }
   return undefined;
+}
+
+function formatUnsupportedJdbcUrlError(
+  err: UnsupportedJdbcUrlSchemeError,
+  envName: string,
+  fileName: string,
+  filePath: string | undefined,
+  autoDiscovered: boolean
+): Error {
+  const prefix = err.Scheme
+    ? `Unsupported JDBC URL scheme "${err.Scheme}"`
+    : 'Unsupported JDBC URL';
+  const sourceLabel = filePath ? `"${filePath}"` : fileName;
+  const location = autoDiscovered
+    ? `in auto-discovered config file ${sourceLabel}`
+    : `in ${sourceLabel}`;
+  const workaround = autoDiscovered
+    ? ' If you are targeting PostgreSQL or configuring Skyway via CLI flags/environment variables, add a skyway.json (even {}) or skyway.toml so it takes precedence over flyway.toml, or pass --config <path>.'
+    : '';
+  return new Error(
+    `${prefix} ${location} ([environments.${envName}].url): only jdbc:sqlserver:// URLs are supported.${workaround}`
+  );
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {

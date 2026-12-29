@@ -260,7 +260,7 @@ function loadConfigFile(
   if (explicitPath) {
     const fullPath = path.resolve(cwd, explicitPath);
     if (fs.existsSync(fullPath)) {
-      return loadFile(fullPath);
+      return loadFile(fullPath, false);
     }
     throw new Error(`Config file not found: ${fullPath}`);
   }
@@ -269,7 +269,7 @@ function loadConfigFile(
   for (const name of CONFIG_FILE_NAMES) {
     const fullPath = path.join(cwd, name);
     if (fs.existsSync(fullPath)) {
-      return loadFile(fullPath);
+      return loadFile(fullPath, true);
     }
   }
 
@@ -285,6 +285,23 @@ export interface InterpolateEnvVarsOptions {
    * environment-variable resolver syntax in addition to `${VAR}`.
    */
   allowEnvPrefix?: boolean;
+
+  /**
+   * Optional originating config file path included in missing-variable errors.
+   */
+  sourceFile?: string;
+
+  /**
+   * When true, indicates the config file was loaded via automatic discovery
+   * rather than an explicit `--config` flag.
+   */
+  autoDiscovered?: boolean;
+
+  /**
+   * Optional trailing guidance appended to missing-variable errors (e.g. how
+   * to bypass an auto-discovered `flyway.toml`).
+   */
+  bypassHint?: string;
 }
 
 /**
@@ -304,6 +321,13 @@ export function interpolateEnvVars(
   options: InterpolateEnvVarsOptions = {}
 ): unknown {
   if (typeof value === 'string') {
+    const sourceContext = options.sourceFile
+      ? options.autoDiscovered
+        ? `auto-discovered config file "${options.sourceFile}"`
+        : `config file "${options.sourceFile}"`
+      : 'configuration';
+    const trailingHint = options.bypassHint ? ` ${options.bypassHint}` : '';
+
     return value.replace(/\$\{([^}]+)\}/g, (_match, rawVarName: string) => {
       if (options.allowEnvPrefix && rawVarName.startsWith('env.')) {
         const strippedName = rawVarName.slice('env.'.length);
@@ -315,13 +339,13 @@ export function interpolateEnvVars(
         }
         const displayName = strippedName.length > 0 ? strippedName : rawVarName;
         throw new Error(
-          `Environment variable "${displayName}" (referenced as "\${${rawVarName}}") in configuration is not defined.`
+          `Environment variable "${displayName}" (referenced as "\${${rawVarName}}") in ${sourceContext} is not defined.${trailingHint}`
         );
       }
       const resolved = env[rawVarName];
       if (resolved === undefined) {
         throw new Error(
-          `Environment variable "${rawVarName}" referenced in configuration is not defined.`
+          `Environment variable "${rawVarName}" referenced in ${sourceContext} is not defined.${trailingHint}`
         );
       }
       return resolved;
@@ -340,6 +364,9 @@ export function interpolateEnvVars(
   return value;
 }
 
+const AUTO_DISCOVERED_FLYWAY_BYPASS_HINT =
+  'If you do not want Skyway to load this auto-discovered flyway.toml (for example, when targeting PostgreSQL or configuring via CLI flags/environment variables), add a skyway.json (even {}) or skyway.toml so it takes precedence, or pass --config <path>.';
+
 /**
  * Interpolates `${VAR}` and Flyway's `${env.VAR}` references for a parsed
  * `flyway.toml` document while leaving inactive `[environments.<other>]` blocks
@@ -348,13 +375,19 @@ export function interpolateEnvVars(
  */
 function interpolateFlywayToml(
   parsed: unknown,
-  env: NodeJS.ProcessEnv = process.env
+  env: NodeJS.ProcessEnv = process.env,
+  sourceContext?: { sourceFile?: string; autoDiscovered?: boolean }
 ): unknown {
   if (!isPlainObject(parsed)) {
     return parsed;
   }
 
-  const flywayOptions: InterpolateEnvVarsOptions = { allowEnvPrefix: true };
+  const flywayOptions: InterpolateEnvVarsOptions = {
+    allowEnvPrefix: true,
+    sourceFile: sourceContext?.sourceFile,
+    autoDiscovered: sourceContext?.autoDiscovered,
+    bypassHint: sourceContext?.autoDiscovered ? AUTO_DISCOVERED_FLYWAY_BYPASS_HINT : undefined,
+  };
   const result: Record<string, unknown> = {};
   for (const [key, val] of Object.entries(parsed)) {
     if (key !== 'environments') {
@@ -385,7 +418,7 @@ function interpolateFlywayToml(
 /**
  * Loads a single config file (TOML, JSON, or JS/CJS).
  */
-function loadFile(filePath: string): PartialSkywayConfig {
+function loadFile(filePath: string, autoDiscovered: boolean): PartialSkywayConfig {
   const lowerPath = filePath.toLowerCase();
 
   if (lowerPath.endsWith('.toml')) {
@@ -400,11 +433,21 @@ function loadFile(filePath: string): PartialSkywayConfig {
 
     // Format shape is determined strictly by filename (never by file contents).
     if (path.basename(filePath).toLowerCase() === 'flyway.toml') {
-      const interpolated = interpolateFlywayToml(parsed);
-      return TranslateFlywayToml(interpolated, { fileName: path.basename(filePath) });
+      const interpolated = interpolateFlywayToml(parsed, process.env, {
+        sourceFile: filePath,
+        autoDiscovered,
+      });
+      return TranslateFlywayToml(interpolated, {
+        fileName: path.basename(filePath),
+        filePath,
+        autoDiscovered,
+      });
     }
 
-    const interpolated = interpolateEnvVars(parsed);
+    const interpolated = interpolateEnvVars(parsed, process.env, {
+      sourceFile: filePath,
+      autoDiscovered,
+    });
     const normalized = normalizeConfigKeys(interpolated);
     validateSkywayTomlShape(normalized, filePath);
     return toPartialSkywayConfig(normalized, filePath);
@@ -419,7 +462,10 @@ function loadFile(filePath: string): PartialSkywayConfig {
     raw = require(filePath);
   }
 
-  const interpolated = interpolateEnvVars(raw);
+  const interpolated = interpolateEnvVars(raw, process.env, {
+    sourceFile: filePath,
+    autoDiscovered,
+  });
   const normalized = normalizeConfigKeys(interpolated);
   return toPartialSkywayConfig(normalized, filePath);
 }

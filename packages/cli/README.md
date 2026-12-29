@@ -81,7 +81,7 @@ skyway migrate --quiet
 
 ## Configuration Files
 
-Skyway auto-discovers config files in order (`skyway.json`, `skyway.config.json`, `skyway.toml`, `flyway.toml`, `skyway.config.js`, `skyway.config.cjs`), or loads an explicit file via `--config <path>`.
+Skyway auto-discovers config files in order (`skyway.json`, `skyway.config.json`, `skyway.toml`, `flyway.toml`, `skyway.config.js`, `skyway.config.cjs`), or loads an explicit file via `--config <path>`. Note that auto-discovery runs before `--dialect`, CLI flags, and environment variables are resolved and `flyway.toml` currently supports `jdbc:sqlserver://` URLs only — if a working directory contains a non–SQL-Server `flyway.toml` (e.g. `jdbc:postgresql://`) during a flag- or env-only run, add a `skyway.json` (even `{}`) or pass `--config <other file>` to bypass it.
 
 Create a `skyway.json` or `skyway.toml` in your project root, or point Skyway directly at an existing Flyway 10+ `flyway.toml`:
 

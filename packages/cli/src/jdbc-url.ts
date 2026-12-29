@@ -45,6 +45,21 @@ export interface ParsedJdbcSqlServerUrl {
 }
 
 /**
+ * Error thrown when a JDBC URL does not use the supported `jdbc:sqlserver://` scheme.
+ */
+export class UnsupportedJdbcUrlSchemeError extends Error {
+  /** Detected URL scheme prefix (e.g. `jdbc:postgresql://`), if present */
+  readonly Scheme?: string;
+
+  constructor(message: string, scheme?: string) {
+    super(message);
+    this.name = 'UnsupportedJdbcUrlSchemeError';
+    this.Scheme = scheme;
+    Object.setPrototypeOf(this, new.target.prototype);
+  }
+}
+
+/**
  * Actionable error message for `integratedSecurity=true` (Windows integrated auth).
  */
 export const INTEGRATED_SECURITY_ERROR_MESSAGE =
@@ -79,11 +94,12 @@ export function ParseJdbcSqlServerUrl(url: string): ParsedJdbcSqlServerUrl {
   if (trimmed.slice(0, JDBC_SQLSERVER_PREFIX.length).toLowerCase() !== JDBC_SQLSERVER_PREFIX) {
     const schemeMatch = /^([a-zA-Z][a-zA-Z0-9+.:-]*:\/\/)/.exec(trimmed);
     if (schemeMatch) {
-      throw new Error(
-        `Unsupported JDBC URL scheme "${schemeMatch[1]}": only ${JDBC_SQLSERVER_PREFIX} URLs are supported.`
+      throw new UnsupportedJdbcUrlSchemeError(
+        `Unsupported JDBC URL scheme "${schemeMatch[1]}": only ${JDBC_SQLSERVER_PREFIX} URLs are supported.`,
+        schemeMatch[1]
       );
     }
-    throw new Error(
+    throw new UnsupportedJdbcUrlSchemeError(
       `Unsupported JDBC URL: only ${JDBC_SQLSERVER_PREFIX} URLs are supported.`
     );
   }

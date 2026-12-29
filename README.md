@@ -138,6 +138,8 @@ Skyway automatically discovers configuration files in the working directory in t
 
 Format detection is strictly by filename (`flyway.toml` uses the Flyway translator; `skyway.toml` uses the native Skyway schema). A `.env` file in the working directory is loaded automatically if present.
 
+> **Note for flag/env-only PostgreSQL runs:** Auto-discovery runs before `--dialect`, CLI flags, and environment variables are applied. If your working directory contains a Flyway `flyway.toml` (for example with a `jdbc:postgresql://` URL) and you invoke Skyway with flags or environment variables alone (such as `skyway migrate --dialect postgresql --server ... --database ...`), Skyway will still auto-load `flyway.toml` and fail fast because `flyway.toml` currently supports `jdbc:sqlserver://` URLs only. To bypass an auto-discovered `flyway.toml`, add a `skyway.json` (even `{}`) or `skyway.toml` so it wins auto-discovery, or pass `--config <other file>`.
+
 #### Environment Variable Interpolation (`${ENV_VAR}` / `${env.ENV_VAR}`)
 
 String values in **all** config formats (JSON, JS/CJS, and TOML) support `${ENV_VAR}` interpolation against `process.env` (including variables loaded from `.env`). In `flyway.toml`, Flyway's native `${env.ENV_VAR}` resolver syntax is also accepted alongside `${ENV_VAR}`. Interpolation applies only to string values (never to keys, numbers, or booleans); unambiguous interpolated strings for typed Skyway fields (such as `Port = "${MYPORT}"`, numeric timeouts, and `"true"`/`"false"` booleans) are coerced to their target types, while invalid values fail fast naming the key and file. Referencing an undefined environment variable fails fast with an error naming the missing variable.
@@ -252,7 +254,7 @@ The following Flyway features are intentionally out of scope and fail fast (or a
 - **Runtime `--environment` CLI flag** — use `[flyway].environment` in `flyway.toml` to select the active environment block.
 - **Windows integrated authentication (`integratedSecurity=true`)** — fails at config-load time; use SQL Server login credentials (`user` / `password`) in `[environments.<name>]`.
 - **`classpath:` location prefixes** (and non-`filesystem:` URI schemes) — JVM-only; fails at config-load time with instructions to convert to `filesystem:`.
-- **Non–SQL-Server JDBC URLs** (`jdbc:postgresql://`, `jdbc:mysql://`, etc.) — `flyway.toml` JDBC translation currently supports `jdbc:sqlserver://` only.
+- **Non–SQL-Server JDBC URLs** (`jdbc:postgresql://`, `jdbc:mysql://`, etc.) — `flyway.toml` JDBC translation currently supports `jdbc:sqlserver://` only. Because `flyway.toml` is auto-discovered before `--dialect`, CLI flags, and environment variables are resolved, flag- or env-only runs in a directory containing a PostgreSQL `flyway.toml` will fail at config-load time; add a `skyway.json` (even `{}`) or `skyway.toml`, or pass `--config <other file>` to bypass it.
 - **`[flyway].schemas` / `[environments.<name>].schemas` (multi-schema management)** — ignored with a warning. Unlike Flyway, which defaults `defaultSchema` to the first entry of `schemas` when `defaultSchema` is omitted, Skyway falls back to `dbo` (which could treat a database whose history table lives in another schema as unmigrated). Set `[flyway].defaultSchema` explicitly (or pass `--schema` / `SKYWAY_SCHEMA`) when targeting a non-`dbo` schema.
 - **Non-environment Flyway property resolvers** (such as `${vault...}`, `${awsSecretsManager...}`, `${gcpSecretManager...}`) — only `${VAR}` and `${env.VAR}` environment variable interpolation are supported.
 

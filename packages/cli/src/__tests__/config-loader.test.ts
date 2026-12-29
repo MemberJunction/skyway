@@ -1063,5 +1063,145 @@ locations = ["classpath:db/migration"]
       );
       expect(() => LoadConfig({}, tmpDir)).toThrow(/classpath:.*filesystem:/i);
     });
+
+    it('names the auto-discovered flyway.toml and workarounds when a jdbc:postgresql:// URL breaks a flag-only PostgreSQL run', () => {
+      const flywayPath = writeFile(
+        'flyway.toml',
+        `
+[environments.default]
+url = "jdbc:postgresql://pguser:SUPER_SECRET_PG_PW@localhost:5432/app?password=SUPER_SECRET_PG_PW"
+user = "postgres"
+password = "pw"
+`
+      );
+
+      let caught = '';
+      try {
+        LoadConfig(
+          {
+            Dialect: 'postgresql',
+            Server: 'pg.local',
+            Database: 'app',
+            User: 'postgres',
+            Password: 'secret',
+          },
+          tmpDir
+        );
+      } catch (err) {
+        caught = err instanceof Error ? err.message : String(err);
+      }
+
+      expect(caught).toContain('only jdbc:sqlserver:// URLs are supported');
+      expect(caught).toContain('auto-discovered');
+      expect(caught).toContain(flywayPath);
+      expect(caught).toContain('skyway.json');
+      expect(caught).toContain('--config');
+      expect(caught).not.toContain('SUPER_SECRET_PG_PW');
+    });
+
+    it('names the file without saying auto-discovered when --config flyway.toml has a non-SQL-Server URL', () => {
+      const flywayPath = writeFile(
+        'flyway.toml',
+        `
+[environments.default]
+url = "jdbc:postgresql://localhost:5432/app"
+user = "postgres"
+password = "pw"
+`
+      );
+
+      let caught = '';
+      try {
+        LoadConfig({ Config: 'flyway.toml' }, tmpDir);
+      } catch (err) {
+        caught = err instanceof Error ? err.message : String(err);
+      }
+
+      expect(caught).toContain('only jdbc:sqlserver:// URLs are supported');
+      expect(caught).toContain(flywayPath);
+      expect(caught).not.toContain('auto-discovered');
+    });
+
+    it('names the auto-discovered flyway.toml and workarounds when an env var inside it is undefined', () => {
+      setEnv('PG_ONLY_ENV_PASS', undefined);
+      const flywayPath = writeFile(
+        'flyway.toml',
+        `
+[environments.default]
+url = "jdbc:postgresql://localhost:5432/app"
+user = "postgres"
+password = "\${PG_ONLY_ENV_PASS}"
+`
+      );
+
+      let caught = '';
+      try {
+        LoadConfig(
+          {
+            Dialect: 'postgresql',
+            Server: 'pg.local',
+            Database: 'app',
+            User: 'postgres',
+            Password: 'secret',
+          },
+          tmpDir
+        );
+      } catch (err) {
+        caught = err instanceof Error ? err.message : String(err);
+      }
+
+      expect(caught).toContain('PG_ONLY_ENV_PASS');
+      expect(caught).toContain('auto-discovered');
+      expect(caught).toContain(flywayPath);
+      expect(caught).toContain('skyway.json');
+      expect(caught).toContain('--config');
+    });
+
+    it('allows bypassing an auto-discovered PostgreSQL flyway.toml via an empty skyway.json or --config', () => {
+      writeFile(
+        'flyway.toml',
+        `
+[environments.default]
+url = "jdbc:postgresql://localhost:5432/ignored_db"
+user = "postgres"
+password = "pw"
+`
+      );
+
+      // Workaround 1: --config <other file>
+      writeFile('empty-config.json', '{}');
+      const viaExplicitConfig = LoadConfig(
+        {
+          Config: 'empty-config.json',
+          Dialect: 'postgresql',
+          Server: 'pg.local',
+          Database: 'flag_db',
+          User: 'postgres',
+          Password: 'secret',
+        },
+        tmpDir
+      );
+      expect(viaExplicitConfig.Database?.Dialect).toBe('postgresql');
+      expect(viaExplicitConfig.Database?.Server).toBe('pg.local');
+      expect(viaExplicitConfig.Database?.Port).toBe(5432);
+      expect(viaExplicitConfig.Database?.Database).toBe('flag_db');
+
+      // Workaround 2: add a skyway.json (even {}) so it wins auto-discovery over flyway.toml
+      writeFile('skyway.json', '{}');
+      const viaSkywayJson = LoadConfig(
+        {
+          Dialect: 'postgresql',
+          Server: 'pg.local',
+          Database: 'flag_db',
+          User: 'postgres',
+          Password: 'secret',
+        },
+        tmpDir
+      );
+      expect(viaSkywayJson.Database?.Dialect).toBe('postgresql');
+      expect(viaSkywayJson.Database?.Server).toBe('pg.local');
+      expect(viaSkywayJson.Database?.Port).toBe(5432);
+      expect(viaSkywayJson.Database?.Database).toBe('flag_db');
+    });
   });
 });
