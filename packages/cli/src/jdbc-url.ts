@@ -56,8 +56,12 @@ const DEFAULT_SQLSERVER_PORT = 1433;
 /**
  * Parses a SQL Server JDBC URL (`jdbc:sqlserver://...`) into Skyway connection fields.
  *
- * Supported authority syntax: `host[\instance][:port]` (port defaults to 1433).
+ * Supported authority syntax: `[host[\instance][:port]]` (port defaults to 1433;
+ * authority may be omitted when `serverName` is supplied as a property).
  * Supported properties (matched case-insensitively):
+ * - `serverName` → `Server` host (overrides authority host if both are given)
+ * - `portNumber` (or `port`) → `Port` (takes precedence over named instance)
+ * - `instanceName` → appended to `Server` as `host\instance` when no explicit port is given
  * - `databaseName` (or `database`) → `Database`
  * - `encrypt` → `Options.Encrypt`
  * - `trustServerCertificate` → `Options.TrustServerCertificate`
@@ -88,23 +92,41 @@ export function ParseJdbcSqlServerUrl(url: string): ParsedJdbcSqlServerUrl {
   const firstSemiIdx = remainder.indexOf(';');
   const rawAuthority = firstSemiIdx === -1 ? remainder : remainder.slice(0, firstSemiIdx);
   const rawProperties = firstSemiIdx === -1 ? '' : remainder.slice(firstSemiIdx + 1);
-  const { server, port, safeAuthority, warning: authorityWarning } = parseAuthority(rawAuthority);
+  const {
+    host: authorityHost,
+    instance: authorityInstance,
+    explicitPort: authorityPort,
+    safeAuthority,
+  } = parseAuthority(rawAuthority);
   // Error messages reference only the sanitized authority so embedded or interpolated
   // credentials in JDBC URL properties can never leak into logs.
   const urlContext = `${JDBC_SQLSERVER_PREFIX}${safeAuthority}`;
 
+  let host: string | undefined = authorityHost;
+  let instance: string | undefined = authorityInstance;
+  let explicitPort: number | undefined = authorityPort;
   let database: string | undefined;
   const options: ParsedJdbcSqlServerOptions = {};
   let hasOptions = false;
   const warnings: string[] = [];
-  if (authorityWarning) {
-    warnings.push(authorityWarning);
-  }
 
   const parsedProperties = parseJdbcProperties(rawProperties, urlContext);
   for (const { rawKey, value } of parsedProperties) {
     const key = rawKey.toLowerCase();
     switch (key) {
+      case 'servername': {
+        host = parseServerNameProperty(value, rawKey, urlContext);
+        break;
+      }
+      case 'portnumber':
+      case 'port': {
+        explicitPort = parsePortProperty(value, rawKey, urlContext);
+        break;
+      }
+      case 'instancename': {
+        instance = parseInstanceNameProperty(value, rawKey, urlContext);
+        break;
+      }
       case 'databasename':
       case 'database': {
         if (value === '') {
@@ -147,6 +169,27 @@ export function ParseJdbcSqlServerUrl(url: string): ParsedJdbcSqlServerUrl {
         warnings.push(`Ignoring unrecognised JDBC URL property "${rawKey}"`);
         break;
       }
+    }
+  }
+
+  if (host === undefined) {
+    throw new Error('Invalid SQL Server JDBC URL: missing server host.');
+  }
+
+  const port = explicitPort ?? DEFAULT_SQLSERVER_PORT;
+  let server = host;
+  if (instance !== undefined) {
+    if (explicitPort !== undefined) {
+      // In Microsoft's SQL Server JDBC driver, an explicit port (whether from `:port`
+      // in the authority or `portNumber`/`port` properties) takes precedence over a
+      // named instance (whether from `\instance` or `instanceName`). Passing
+      // `host\instance` to mssql/tedious would cause mssql to extract `instanceName`
+      // and delete `port`, breaking direct-port connections whenever SQL Browser is unavailable.
+      warnings.push(
+        `JDBC URL specifies both named instance "${instance}" and explicit port ${explicitPort}; using port ${explicitPort} and ignoring instance name "${instance}" (matching SQL Server JDBC driver precedence).`
+      );
+    } else {
+      server = `${host}\\${instance}`;
     }
   }
 
@@ -301,16 +344,18 @@ function sanitizeAuthorityForError(authority: string): string {
   return `[REDACTED]@${hostPart}`;
 }
 
-function parseAuthority(rawAuthority: string): {
-  server: string;
-  port: number;
+interface ParsedAuthority {
+  host?: string;
+  instance?: string;
+  explicitPort?: number;
   safeAuthority: string;
-  warning?: string;
-} {
+}
+
+function parseAuthority(rawAuthority: string): ParsedAuthority {
   const authority = rawAuthority.trim();
   const safeAuthority = sanitizeAuthorityForError(authority);
   if (authority === '') {
-    throw new Error('Invalid SQL Server JDBC URL: missing server host.');
+    return { safeAuthority };
   }
   if (authority.includes('@')) {
     throw new Error(
@@ -332,14 +377,19 @@ function parseAuthority(rawAuthority: string): {
       );
     }
     const ipv6Host = authority.slice(1, closeIdx);
+    if (ipv6Host.includes('[') || ipv6Host.includes('\\')) {
+      throw new Error(
+        `Invalid SQL Server JDBC URL: malformed IPv6 authority "${safeAuthority}".`
+      );
+    }
     const tail = authority.slice(closeIdx + 1);
     if (tail === '') {
-      return { server: ipv6Host, port: DEFAULT_SQLSERVER_PORT, safeAuthority };
+      return { host: ipv6Host, safeAuthority };
     }
     if (tail.startsWith(':')) {
       return {
-        server: ipv6Host,
-        port: parsePort(tail.slice(1), safeAuthority),
+        host: ipv6Host,
+        explicitPort: parsePort(tail.slice(1), safeAuthority),
         safeAuthority,
       };
     }
@@ -356,10 +406,8 @@ function parseAuthority(rawAuthority: string): {
   }
 
   const hostAndInstance = colonParts[0];
-  const hasExplicitPort = colonParts.length === 2;
-  const port = hasExplicitPort
-    ? parsePort(colonParts[1], safeAuthority)
-    : DEFAULT_SQLSERVER_PORT;
+  const explicitPort =
+    colonParts.length === 2 ? parsePort(colonParts[1], safeAuthority) : undefined;
 
   const backslashParts = hostAndInstance.split('\\');
   if (backslashParts.length > 2) {
@@ -375,26 +423,102 @@ function parseAuthority(rawAuthority: string): {
         `Invalid SQL Server JDBC URL: malformed named instance "${safeAuthority}".`
       );
     }
-    if (hasExplicitPort) {
-      // In Microsoft's SQL Server JDBC driver, an explicit port takes precedence
-      // over a named instance. Passing `host\instance` to mssql/tedious would cause
-      // mssql to extract `instanceName` and delete `port`, breaking direct-port
-      // connections whenever SQL Browser is unavailable.
-      return {
-        server: host,
-        port,
-        safeAuthority,
-        warning: `JDBC URL specifies both named instance "${instance}" and explicit port ${port}; using port ${port} and ignoring instance name "${instance}" (matching SQL Server JDBC driver precedence).`,
-      };
-    }
-    return { server: `${host}\\${instance}`, port, safeAuthority };
+    return { host, instance, explicitPort, safeAuthority };
   }
 
   if (hostAndInstance === '') {
     throw new Error('Invalid SQL Server JDBC URL: missing server host.');
   }
 
-  return { server: hostAndInstance, port, safeAuthority };
+  return { host: hostAndInstance, explicitPort, safeAuthority };
+}
+
+function parseServerNameProperty(value: string, key: string, urlContext: string): string {
+  if (value === '') {
+    throw new Error(
+      `Invalid SQL Server JDBC URL "${urlContext}": property "${key}" cannot be empty.`
+    );
+  }
+  if (value.includes('@')) {
+    throw new Error(
+      `Invalid SQL Server JDBC URL "${urlContext}": property "${key}" cannot contain embedded credentials ("user:password@host") — specify \`user\` and \`password\` in the \`[environments.<name>]\` block instead.`
+    );
+  }
+  if (value.includes('\\')) {
+    throw new Error(
+      `Invalid SQL Server JDBC URL "${urlContext}": property "${key}" cannot contain "\\" — specify a named instance via \`host\\instance\` in the URL authority or the \`instanceName\` property instead.`
+    );
+  }
+  if (/[\/\s]/.test(value)) {
+    throw new Error(
+      `Invalid SQL Server JDBC URL "${urlContext}": property "${key}" contains an invalid server host.`
+    );
+  }
+  if (value.startsWith('[')) {
+    if (!value.endsWith(']') || value.length <= 2) {
+      throw new Error(
+        `Invalid SQL Server JDBC URL "${urlContext}": property "${key}" contains a malformed IPv6 address.`
+      );
+    }
+    const ipv6Host = value.slice(1, -1);
+    if (!ipv6Host.includes(':') || !/^[0-9a-fA-F:.]+(%[a-zA-Z0-9._-]+)?$/.test(ipv6Host)) {
+      throw new Error(
+        `Invalid SQL Server JDBC URL "${urlContext}": property "${key}" contains a malformed IPv6 address.`
+      );
+    }
+    return ipv6Host;
+  }
+  if (value.includes('[') || value.includes(']')) {
+    throw new Error(
+      `Invalid SQL Server JDBC URL "${urlContext}": property "${key}" contains a malformed IPv6 address.`
+    );
+  }
+  const colonParts = value.split(':');
+  if (colonParts.length === 2) {
+    throw new Error(
+      `Invalid SQL Server JDBC URL "${urlContext}": property "${key}" cannot include ":port" — specify the port via \`host:port\` in the URL authority or the \`portNumber\` property instead.`
+    );
+  }
+  if (colonParts.length > 2 && !/^[0-9a-fA-F:.]+(%[a-zA-Z0-9._-]+)?$/.test(value)) {
+    throw new Error(
+      `Invalid SQL Server JDBC URL "${urlContext}": property "${key}" contains an invalid server host.`
+    );
+  }
+  return value;
+}
+
+function parsePortProperty(value: string, key: string, urlContext: string): number {
+  if (value === '') {
+    throw new Error(
+      `Invalid SQL Server JDBC URL "${urlContext}": property "${key}" cannot be empty.`
+    );
+  }
+  if (!/^\d+$/.test(value)) {
+    throw new Error(
+      `Invalid SQL Server JDBC URL "${urlContext}": property "${key}" must be a valid TCP port (1-65535).`
+    );
+  }
+  const port = Number(value);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new Error(
+      `Invalid SQL Server JDBC URL "${urlContext}": property "${key}" port ${value} is out of range (1-65535).`
+    );
+  }
+  return port;
+}
+
+function parseInstanceNameProperty(value: string, key: string, urlContext: string): string {
+  if (value === '') {
+    throw new Error(
+      `Invalid SQL Server JDBC URL "${urlContext}": property "${key}" cannot be empty.`
+    );
+  }
+  if (/[\\\/:@\s]/.test(value)) {
+    throw new Error(
+      `Invalid SQL Server JDBC URL "${urlContext}": property "${key}" contains an invalid instance name.`
+    );
+  }
+  return value;
 }
 
 function parsePort(portStr: string, safeAuthority: string): number {

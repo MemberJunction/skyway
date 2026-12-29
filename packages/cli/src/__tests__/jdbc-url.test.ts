@@ -85,6 +85,196 @@ describe('ParseJdbcSqlServerUrl', () => {
     });
   });
 
+  describe('connection target properties (serverName, portNumber, port, instanceName)', () => {
+    it('maps portNumber and port properties to Port without warnings', () => {
+      const viaPortNumber = ParseJdbcSqlServerUrl(
+        'jdbc:sqlserver://prod-db;portNumber=14330;databaseName=a'
+      );
+      expect(viaPortNumber).toEqual({
+        Server: 'prod-db',
+        Port: 14330,
+        Database: 'a',
+        Warnings: [],
+      });
+
+      const viaPortAlias = ParseJdbcSqlServerUrl(
+        'jdbc:sqlserver://prod-db;port=14331;databaseName=a'
+      );
+      expect(viaPortAlias).toEqual({
+        Server: 'prod-db',
+        Port: 14331,
+        Database: 'a',
+        Warnings: [],
+      });
+    });
+
+    it('maps instanceName property onto Server when no explicit port is provided', () => {
+      const result = ParseJdbcSqlServerUrl(
+        'jdbc:sqlserver://prod-db;instanceName=SQLEXPRESS;databaseName=a'
+      );
+      expect(result).toEqual({
+        Server: 'prod-db\\SQLEXPRESS',
+        Port: 1433,
+        Database: 'a',
+        Warnings: [],
+      });
+    });
+
+    it('maps serverName property when authority is omitted', () => {
+      const result = ParseJdbcSqlServerUrl(
+        'jdbc:sqlserver://;serverName=prod-db;portNumber=14330;databaseName=a'
+      );
+      expect(result).toEqual({
+        Server: 'prod-db',
+        Port: 14330,
+        Database: 'a',
+        Warnings: [],
+      });
+
+      const withInstance = ParseJdbcSqlServerUrl(
+        'jdbc:sqlserver://;serverName=prod-db;instanceName=SQLEXPRESS;databaseName=a'
+      );
+      expect(withInstance).toEqual({
+        Server: 'prod-db\\SQLEXPRESS',
+        Port: 1433,
+        Database: 'a',
+        Warnings: [],
+      });
+    });
+
+    it('supports IPv6 addresses in serverName property (bracketed and unbracketed)', () => {
+      const bracketed = ParseJdbcSqlServerUrl(
+        'jdbc:sqlserver://;serverName=[::1];portNumber=14330;databaseName=a'
+      );
+      expect(bracketed.Server).toBe('::1');
+      expect(bracketed.Port).toBe(14330);
+
+      const unbracketed = ParseJdbcSqlServerUrl(
+        'jdbc:sqlserver://;serverName=2001:db8::1;port=14331;databaseName=a'
+      );
+      expect(unbracketed.Server).toBe('2001:db8::1');
+      expect(unbracketed.Port).toBe(14331);
+    });
+
+    it('lets later target properties override authority components (last wins, matching mssql-jdbc)', () => {
+      const overrideAll = ParseJdbcSqlServerUrl(
+        'jdbc:sqlserver://old-db:1433;serverName=new-db;portNumber=14330;databaseName=a'
+      );
+      expect(overrideAll).toEqual({
+        Server: 'new-db',
+        Port: 14330,
+        Database: 'a',
+        Warnings: [],
+      });
+
+      const overrideHostKeepInstance = ParseJdbcSqlServerUrl(
+        'jdbc:sqlserver://old-db\\INST1;serverName=new-db;databaseName=a'
+      );
+      expect(overrideHostKeepInstance).toEqual({
+        Server: 'new-db\\INST1',
+        Port: 1433,
+        Database: 'a',
+        Warnings: [],
+      });
+
+      const overrideInstance = ParseJdbcSqlServerUrl(
+        'jdbc:sqlserver://prod-db\\INST1;instanceName=INST2;databaseName=a'
+      );
+      expect(overrideInstance).toEqual({
+        Server: 'prod-db\\INST2',
+        Port: 1433,
+        Database: 'a',
+        Warnings: [],
+      });
+
+      const portOverridesPortNumber = ParseJdbcSqlServerUrl(
+        'jdbc:sqlserver://prod-db;portNumber=14330;port=14331;databaseName=a'
+      );
+      expect(portOverridesPortNumber.Port).toBe(14331);
+    });
+
+    it('applies explicit port precedence over instanceName regardless of authority vs property placement', () => {
+      const cases = [
+        'jdbc:sqlserver://prod-db\\SQLEXPRESS;portNumber=14330;databaseName=a',
+        'jdbc:sqlserver://prod-db\\SQLEXPRESS;port=14330;databaseName=a',
+        'jdbc:sqlserver://prod-db:14330;instanceName=SQLEXPRESS;databaseName=a',
+        'jdbc:sqlserver://prod-db;instanceName=SQLEXPRESS;portNumber=14330;databaseName=a',
+        'jdbc:sqlserver://prod-db;portNumber=14330;instanceName=SQLEXPRESS;databaseName=a',
+        'jdbc:sqlserver://;serverName=prod-db;instanceName=SQLEXPRESS;portNumber=14330;databaseName=a',
+      ];
+      for (const url of cases) {
+        const result = ParseJdbcSqlServerUrl(url);
+        expect(result.Server).toBe('prod-db');
+        expect(result.Port).toBe(14330);
+        expect(result.Database).toBe('a');
+        expect(result.Warnings).toHaveLength(1);
+        expect(result.Warnings[0]).toContain('SQLEXPRESS');
+        expect(result.Warnings[0]).toContain('14330');
+      }
+
+      // Even explicit port 1433 takes precedence over instanceName
+      const explicitDefaultPort = ParseJdbcSqlServerUrl(
+        'jdbc:sqlserver://prod-db\\SQLEXPRESS;portNumber=1433;databaseName=a'
+      );
+      expect(explicitDefaultPort.Server).toBe('prod-db');
+      expect(explicitDefaultPort.Port).toBe(1433);
+      expect(explicitDefaultPort.Warnings).toHaveLength(1);
+      expect(explicitDefaultPort.Warnings[0]).toContain('SQLEXPRESS');
+      expect(explicitDefaultPort.Warnings[0]).toContain('1433');
+    });
+
+    it('matches target property names case-insensitively and supports brace-escaped values', () => {
+      const result = ParseJdbcSqlServerUrl(
+        'jdbc:sqlserver://;SERVERNAME={prod-db};PORTNUMBER={14330};DATABASENAME=a'
+      );
+      expect(result).toEqual({
+        Server: 'prod-db',
+        Port: 14330,
+        Database: 'a',
+        Warnings: [],
+      });
+
+      const withInstance = ParseJdbcSqlServerUrl(
+        'jdbc:sqlserver://;ServerName={prod-db};InstanceName={SQLEXPRESS};DatabaseName=a'
+      );
+      expect(withInstance).toEqual({
+        Server: 'prod-db\\SQLEXPRESS',
+        Port: 1433,
+        Database: 'a',
+        Warnings: [],
+      });
+    });
+
+    it.each([
+      'jdbc:sqlserver://;serverName=;databaseName=a',
+      'jdbc:sqlserver://prod-db;serverName=;databaseName=a',
+      'jdbc:sqlserver://;serverName={};databaseName=a',
+      'jdbc:sqlserver://prod-db;serverName=prod-db\\SQLEXPRESS;databaseName=a',
+      'jdbc:sqlserver://;serverName=prod-db\\SQLEXPRESS;databaseName=a',
+      'jdbc:sqlserver://prod-db;serverName=prod-db:14330;databaseName=a',
+      'jdbc:sqlserver://;serverName=prod-db:14330;databaseName=a',
+      'jdbc:sqlserver://;serverName=prod-db/path;databaseName=a',
+      'jdbc:sqlserver://;serverName={prod db};databaseName=a',
+      'jdbc:sqlserver://;serverName=[::1;databaseName=a',
+      'jdbc:sqlserver://;serverName=[::1]:1433;databaseName=a',
+      'jdbc:sqlserver://;serverName=sa:pw@prod-db;databaseName=a',
+      'jdbc:sqlserver://prod-db;serverName=sa:pw@other-db;databaseName=a',
+      'jdbc:sqlserver://prod-db;portNumber=;databaseName=a',
+      'jdbc:sqlserver://prod-db;portNumber=abc;databaseName=a',
+      'jdbc:sqlserver://prod-db;portNumber=0;databaseName=a',
+      'jdbc:sqlserver://prod-db;portNumber=70000;databaseName=a',
+      'jdbc:sqlserver://prod-db;port=0;databaseName=a',
+      'jdbc:sqlserver://prod-db;port=notaport;databaseName=a',
+      'jdbc:sqlserver://prod-db;instanceName=;databaseName=a',
+      'jdbc:sqlserver://prod-db;instanceName={};databaseName=a',
+      'jdbc:sqlserver://prod-db;instanceName=inst1\\inst2;databaseName=a',
+      'jdbc:sqlserver://prod-db;instanceName=inst:1433;databaseName=a',
+      'jdbc:sqlserver://prod-db;instanceName={my inst};databaseName=a',
+    ])('hard-errors on malformed target property: %s', (url) => {
+      expect(() => ParseJdbcSqlServerUrl(url)).toThrow();
+    });
+  });
+
   describe('property parsing and mapping', () => {
     it('matches property names case-insensitively', () => {
       const result = ParseJdbcSqlServerUrl('jdbc:sqlserver://h;DATABASENAME=a;EnCrYpT=false;TrustServerCertificate=FALSE');
@@ -267,6 +457,9 @@ describe('ParseJdbcSqlServerUrl', () => {
       'jdbc:sqlserver://h;password={SUPER_SECRET_PW;unclosed',
       'jdbc:sqlserver://h;password={SUPER_SECRET_PW}trailing;databaseName=a',
       'jdbc:sqlserver://h;password={SUPER_SECRET_PW;a=b};encrypt=strict',
+      'jdbc:sqlserver://;serverName=sa:SUPER_SECRET_PW@dbhost;databaseName=a',
+      'jdbc:sqlserver://;password=SUPER_SECRET_PW;portNumber=bad;databaseName=a',
+      'jdbc:sqlserver://;password=SUPER_SECRET_PW;instanceName=bad\\inst;databaseName=a',
       'jdbc:postgresql://sa:SUPER_SECRET_PW@h:5432/db?password=SUPER_SECRET_PW',
     ])('never exposes embedded secrets in parse errors: %s', (url) => {
       let errorMessage = '';

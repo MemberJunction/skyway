@@ -233,10 +233,10 @@ Property names are matched case-insensitively, Microsoft JDBC brace-escaped valu
 
 | JDBC fragment | Skyway field | Notes |
 |---|---|---|
-| `jdbc:sqlserver://HOST` | `Database.Server` | Required prefix; non-`jdbc:sqlserver://` URLs error |
-| `:PORT` | `Database.Port` | Optional; defaults to `1433` |
-| `\INSTANCE` (named instance) | Appended to `Database.Server` | `tedious` accepts `host\instance` when no explicit `:PORT` is given; if both `\INSTANCE` and `:PORT` are present (`host\instance:port`), the explicit port takes precedence and the instance name is ignored with a warning (matching Microsoft's SQL Server JDBC driver) |
-| `;databaseName=X` | `Database.Database` | |
+| `jdbc:sqlserver://HOST` or `;serverName=HOST` | `Database.Server` | Required prefix (`jdbc:sqlserver://`); host may be specified in the URL authority, via `;serverName=HOST`, or both (last wins). Non-`jdbc:sqlserver://` URLs error |
+| `:PORT` or `;portNumber=PORT` / `;port=PORT` | `Database.Port` | Optional; defaults to `1433`. Later property overrides an authority `:PORT` |
+| `\INSTANCE` or `;instanceName=INSTANCE` | Appended to `Database.Server` | `tedious` accepts `host\instance` when no explicit port is given; if both a named instance and an explicit port (`:PORT`, `portNumber`, or `port`) are present, the explicit port takes precedence and the instance name is ignored with a warning (matching Microsoft's SQL Server JDBC driver) |
+| `;databaseName=X` (or `;database=X`) | `Database.Database` | |
 | `;encrypt=true\|false` | `Database.Options.Encrypt` | Optional; defaults to `true` in `flyway.toml` (matching Microsoft JDBC Driver 10.2+) |
 | `;trustServerCertificate=true\|false` | `Database.Options.TrustServerCertificate` | Optional; defaults to `false` in `flyway.toml` (matching Microsoft JDBC Driver 10.2+) |
 | `;loginTimeout=N` | `Database.Options.ConnectionTimeout` | Converted from seconds to milliseconds (`N × 1000`) |

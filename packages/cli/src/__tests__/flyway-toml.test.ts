@@ -210,6 +210,38 @@ describe('TranslateFlywayToml', () => {
       expect(result.Database?.Port).toBe(14330);
       expect(warnings.some((w) => w.includes('INST1') && w.includes('14330'))).toBe(true);
     });
+
+    it('honours JDBC serverName, portNumber, port, and instanceName properties', () => {
+      const warnings: string[] = [];
+      const viaPortNumber = TranslateFlywayToml(
+        {
+          environments: {
+            default: {
+              url: 'jdbc:sqlserver://prod-db;portNumber=14330;databaseName=app',
+            },
+          },
+        },
+        { onWarning: (msg) => warnings.push(msg) }
+      );
+      expect(viaPortNumber.Database?.Server).toBe('prod-db');
+      expect(viaPortNumber.Database?.Port).toBe(14330);
+      expect(viaPortNumber.Database?.Database).toBe('app');
+      expect(warnings).toEqual([]);
+
+      const viaInstanceAndServerName = TranslateFlywayToml(
+        {
+          environments: {
+            default: {
+              url: 'jdbc:sqlserver://;serverName=prod-db;instanceName=SQLEXPRESS;databaseName=app',
+            },
+          },
+        },
+        { onWarning: (msg) => warnings.push(msg) }
+      );
+      expect(viaInstanceAndServerName.Database?.Server).toBe('prod-db\\SQLEXPRESS');
+      expect(viaInstanceAndServerName.Database?.Port).toBe(1433);
+      expect(warnings).toEqual([]);
+    });
   });
 
   describe('locations prefix handling', () => {
