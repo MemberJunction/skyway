@@ -8,11 +8,19 @@
  * `SKYWAY_MSSQL_INTEGRATION=1` and `SKYWAY_FLYWAY_CROSSCHECK=1` are set
  * (using `SKYWAY_FLYWAY_BIN ?? 'flyway'`).
  *
- * Expected divergences between Flyway (Java) and Skyway (not exercised by the
- * happy-path cross-check below):
- * - Transaction rollback on failure: Skyway's default `per-run` mode rolls back
- *   the entire migration run on failure, whereas Flyway commits each prior
- *   migration before a later migration fails.
+ * Expected divergences between Flyway (Java) and Skyway:
+ * - `SCHEMA` creation marker (`installed_rank = 0`, `type = 'SCHEMA'`): on a fresh
+ *   history table, Skyway core (`packages/core/src/core/skyway.ts`) always inserts
+ *   a rank-0 `SCHEMA` marker even when the target schema already exists (such as
+ *   `dbo`). Flyway's `DbSchemas.create` only inserts a `SCHEMA` marker for schemas
+ *   that Flyway itself created, so on an existing `dbo` schema Flyway omits the
+ *   rank-0 row. Both tools assign `installed_rank = 1, 2, ...` to applied migrations,
+ *   so the cross-check verifies this marker divergence explicitly and compares all
+ *   non-`SCHEMA` migration rows byte-for-byte.
+ * - Transaction rollback on failure (not exercised by the happy-path cross-check
+ *   below): Skyway's default `per-run` mode rolls back the entire migration run on
+ *   failure, whereas Flyway commits each prior migration before a later migration
+ *   fails.
  * - Timing columns (`installed_on`, `execution_time`) are exempt from comparison.
  */
 
@@ -131,6 +139,12 @@ defaultSchema = "dbo"
         FROM [dbo].[flyway_schema_history]
         ORDER BY installed_rank
       `);
+
+      // Skyway core always inserts a rank-0 SCHEMA marker on a fresh history table
+      // even when `dbo` already exists; assert it separately from migration rows.
+      const schemaRows = historyRows.filter((r) => r.type === 'SCHEMA');
+      expect(schemaRows).toHaveLength(1);
+      expect(schemaRows[0].installed_rank).toBe(0);
 
       const migrationRows = historyRows.filter((r) => r.type !== 'SCHEMA');
       expect(migrationRows).toHaveLength(4);
@@ -347,7 +361,22 @@ describe.skipIf(!RUN_FLYWAY_CROSSCHECK)(
 
       const rowsA = await queryHistory(dbA);
       const rowsB = await queryHistory(dbB);
-      expect(rowsB).toEqual(rowsA);
+
+      // Skyway core always writes a rank-0 SCHEMA marker on a fresh history table
+      // even when `dbo` already exists, whereas Flyway only writes a SCHEMA row for
+      // schemas it created. Verify that expected divergence explicitly, then assert
+      // byte-equivalent migration rows (installed_rank, version, description, type,
+      // script, checksum, success).
+      const schemaRowsA = rowsA.filter((r) => r.type === 'SCHEMA');
+      const schemaRowsB = rowsB.filter((r) => r.type === 'SCHEMA');
+      expect(schemaRowsA).toHaveLength(0);
+      expect(schemaRowsB).toHaveLength(1);
+      expect(schemaRowsB[0].installed_rank).toBe(0);
+
+      const migrationRowsA = rowsA.filter((r) => r.type !== 'SCHEMA');
+      const migrationRowsB = rowsB.filter((r) => r.type !== 'SCHEMA');
+      expect(migrationRowsA).toHaveLength(4);
+      expect(migrationRowsB).toEqual(migrationRowsA);
     });
   }
 );

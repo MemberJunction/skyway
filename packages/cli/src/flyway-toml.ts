@@ -115,8 +115,24 @@ export function TranslateFlywayToml(
     );
   }
 
-  const database = translateEnvironmentBlock(activeEnvRaw, activeEnvName, fileName, warn);
-  const { migrations, placeholders } = translateFlywayBlock(flyway, fileName, warn);
+  const explicitDefaultSchema =
+    typeof flyway.defaultSchema === 'string' && flyway.defaultSchema.trim() !== ''
+      ? flyway.defaultSchema
+      : undefined;
+
+  const database = translateEnvironmentBlock(
+    activeEnvRaw,
+    activeEnvName,
+    fileName,
+    warn,
+    explicitDefaultSchema
+  );
+  const { migrations, placeholders } = translateFlywayBlock(
+    flyway,
+    fileName,
+    warn,
+    explicitDefaultSchema
+  );
 
   const result: PartialSkywayConfig = {};
   if (database !== undefined) {
@@ -135,7 +151,8 @@ function translateEnvironmentBlock(
   envBlock: Record<string, unknown>,
   envName: string,
   fileName: string,
-  warn: (message: string) => void
+  warn: (message: string) => void,
+  explicitDefaultSchema: string | undefined
 ): Partial<DatabaseConfig> | undefined {
   const db: Partial<DatabaseConfig> = {};
   let hasDbField = false;
@@ -190,6 +207,17 @@ function translateEnvironmentBlock(
         hasDbField = true;
         break;
       }
+      case 'schemas': {
+        warn(
+          formatIgnoredSchemasWarning(
+            `[environments.${envName}].schemas`,
+            value,
+            fileName,
+            explicitDefaultSchema
+          )
+        );
+        break;
+      }
       default: {
         warn(`Ignoring unrecognised key "[environments.${envName}].${key}" in ${fileName}`);
         break;
@@ -203,7 +231,8 @@ function translateEnvironmentBlock(
 function translateFlywayBlock(
   flyway: Record<string, unknown>,
   fileName: string,
-  warn: (message: string) => void
+  warn: (message: string) => void,
+  explicitDefaultSchema: string | undefined
 ): {
   migrations?: Partial<MigrationConfig>;
   placeholders?: Record<string, string>;
@@ -297,6 +326,12 @@ function translateFlywayBlock(
         placeholders = imported;
         break;
       }
+      case 'schemas': {
+        warn(
+          formatIgnoredSchemasWarning('[flyway].schemas', value, fileName, explicitDefaultSchema)
+        );
+        break;
+      }
       default: {
         warn(`Ignoring unrecognised [flyway] key "${key}" in ${fileName}`);
         break;
@@ -345,6 +380,48 @@ function parseFlywayBoolean(value: unknown, keyPath: string, fileName: string): 
     }
   }
   throw new Error(`Invalid ${keyPath} in ${fileName}: expected a boolean.`);
+}
+
+function formatIgnoredSchemasWarning(
+  keyPath: string,
+  value: unknown,
+  fileName: string,
+  explicitDefaultSchema: string | undefined
+): string {
+  if (explicitDefaultSchema !== undefined) {
+    return (
+      `Ignoring ${keyPath} in ${fileName}: Skyway does not support multi-schema management ` +
+      `and will only manage [flyway].defaultSchema ("${explicitDefaultSchema}").`
+    );
+  }
+  const firstSchema = extractFirstSchemaName(value);
+  if (firstSchema !== undefined) {
+    return (
+      `Ignoring ${keyPath} in ${fileName}: Skyway does not support multi-schema management ` +
+      `and will fall back to default schema "dbo" because [flyway].defaultSchema is not set ` +
+      `(unlike Flyway, which defaults to the first entry "${firstSchema}"). ` +
+      `Set [flyway].defaultSchema = "${firstSchema}" explicitly (or pass --schema) ` +
+      `so Skyway targets the expected schema and history table.`
+    );
+  }
+  return (
+    `Ignoring ${keyPath} in ${fileName}: Skyway does not support multi-schema management ` +
+    `and will fall back to default schema "dbo" because [flyway].defaultSchema is not set. ` +
+    `Set [flyway].defaultSchema explicitly (or pass --schema) to target a non-dbo schema.`
+  );
+}
+
+function extractFirstSchemaName(value: unknown): string | undefined {
+  if (Array.isArray(value) && typeof value[0] === 'string' && value[0].trim() !== '') {
+    return value[0].trim();
+  }
+  if (typeof value === 'string') {
+    const first = value.split(',')[0]?.trim();
+    if (first) {
+      return first;
+    }
+  }
+  return undefined;
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {

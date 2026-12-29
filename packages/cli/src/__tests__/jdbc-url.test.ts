@@ -293,6 +293,42 @@ describe('ParseJdbcSqlServerUrl', () => {
       expect(result.Warnings).toEqual([]);
     });
 
+    it('treats loginTimeout=0 as unset (default timeout) matching Microsoft JDBC driver', () => {
+      const zeroOnly = ParseJdbcSqlServerUrl('jdbc:sqlserver://h;databaseName=a;loginTimeout=0');
+      expect(zeroOnly.Options).toBeUndefined();
+      expect(zeroOnly.Warnings).toEqual([]);
+
+      const bracedZero = ParseJdbcSqlServerUrl('jdbc:sqlserver://h;databaseName=a;loginTimeout={0}');
+      expect(bracedZero.Options).toBeUndefined();
+
+      const decimalZero = ParseJdbcSqlServerUrl('jdbc:sqlserver://h;databaseName=a;loginTimeout=0.0');
+      expect(decimalZero.Options).toBeUndefined();
+
+      const withOtherOpts = ParseJdbcSqlServerUrl(
+        'jdbc:sqlserver://h;databaseName=a;encrypt=true;loginTimeout=0'
+      );
+      expect(withOtherOpts.Options).toEqual({ Encrypt: true });
+      expect(withOtherOpts.Options?.ConnectionTimeout).toBeUndefined();
+
+      // Last-wins: loginTimeout=0 overrides an earlier explicit timeout back to default (unset)
+      const overrideToDefault = ParseJdbcSqlServerUrl(
+        'jdbc:sqlserver://h;databaseName=a;loginTimeout=30;loginTimeout=0'
+      );
+      expect(overrideToDefault.Options).toBeUndefined();
+
+      // Last-wins: positive loginTimeout overrides an earlier 0
+      const overrideToExplicit = ParseJdbcSqlServerUrl(
+        'jdbc:sqlserver://h;databaseName=a;loginTimeout=0;loginTimeout=15'
+      );
+      expect(overrideToExplicit.Options).toEqual({ ConnectionTimeout: 15000 });
+
+      // Sub-millisecond positive value clamps to 1 ms instead of collapsing to 0 ms
+      const tinyPositive = ParseJdbcSqlServerUrl(
+        'jdbc:sqlserver://h;databaseName=a;loginTimeout=0.0001'
+      );
+      expect(tinyPositive.Options).toEqual({ ConnectionTimeout: 1 });
+    });
+
     it('maps applicationName to Options.AppName', () => {
       const result = ParseJdbcSqlServerUrl('jdbc:sqlserver://h;databaseName=a;applicationName=MyService');
       expect(result.Options?.AppName).toBe('MyService');

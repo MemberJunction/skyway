@@ -420,6 +420,21 @@ password = "pw"
       expect(cfg.Database?.Options?.ConnectionTimeout).toBe(30000);
     });
 
+    it('leaves ConnectionTimeout undefined in LoadConfig when flyway.toml sets loginTimeout=0', () => {
+      writeFile(
+        'flyway.toml',
+        `
+[environments.default]
+url = "jdbc:sqlserver://localhost:1433;databaseName=app;loginTimeout=0"
+user = "sa"
+password = "pw"
+`
+      );
+      const cfg = LoadConfig({}, tmpDir);
+      expect(cfg.Database?.Options?.ConnectionTimeout).toBeUndefined();
+      expect(cfg.Provider?.Config.Options?.ConnectionTimeout).toBeUndefined();
+    });
+
     it('supports Flyway ${env.VAR} resolver syntax in flyway.toml', () => {
       setEnv('DBH', 'db.internal');
       setEnv('DBN', 'flyway_app');

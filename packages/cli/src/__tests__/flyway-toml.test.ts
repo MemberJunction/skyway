@@ -309,6 +309,97 @@ describe('TranslateFlywayToml', () => {
       expect(warnings.some((w) => w.includes('cleanDisabled'))).toBe(true);
     });
 
+    it('emits a specific warning when [flyway].schemas is set without [flyway].defaultSchema', () => {
+      const warnings: string[] = [];
+      const result = TranslateFlywayToml(
+        {
+          environments: {
+            default: {
+              url: 'jdbc:sqlserver://localhost;databaseName=app',
+            },
+          },
+          flyway: {
+            schemas: ['app', 'audit'],
+          },
+        },
+        { onWarning: (msg) => warnings.push(msg) }
+      );
+
+      expect(result.Migrations?.DefaultSchema).toBeUndefined();
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]).toContain('[flyway].schemas');
+      expect(warnings[0]).toContain('dbo');
+      expect(warnings[0]).toContain('[flyway].defaultSchema = "app"');
+    });
+
+    it('emits a specific warning when [environments.<name>].schemas is set without [flyway].defaultSchema', () => {
+      const warnings: string[] = [];
+      const result = TranslateFlywayToml(
+        {
+          environments: {
+            default: {
+              url: 'jdbc:sqlserver://localhost;databaseName=app',
+              schemas: ['app'],
+            },
+          },
+        },
+        { onWarning: (msg) => warnings.push(msg) }
+      );
+
+      expect(result.Migrations?.DefaultSchema).toBeUndefined();
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]).toContain('[environments.default].schemas');
+      expect(warnings[0]).toContain('dbo');
+      expect(warnings[0]).toContain('[flyway].defaultSchema = "app"');
+    });
+
+    it('warns that multi-schema management is ignored without a dbo-fallback warning when defaultSchema is set', () => {
+      const warnings: string[] = [];
+      const result = TranslateFlywayToml(
+        {
+          environments: {
+            default: {
+              url: 'jdbc:sqlserver://localhost;databaseName=app',
+            },
+          },
+          flyway: {
+            schemas: ['app', 'audit'],
+            defaultSchema: 'app',
+          },
+        },
+        { onWarning: (msg) => warnings.push(msg) }
+      );
+
+      expect(result.Migrations?.DefaultSchema).toBe('app');
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]).toContain('[flyway].schemas');
+      expect(warnings[0]).toContain('[flyway].defaultSchema ("app")');
+      expect(warnings[0]).not.toContain('fall back to default schema "dbo"');
+    });
+
+    it('emits a fallback warning when [flyway].schemas is empty and defaultSchema is omitted', () => {
+      const warnings: string[] = [];
+      const result = TranslateFlywayToml(
+        {
+          environments: {
+            default: {
+              url: 'jdbc:sqlserver://localhost;databaseName=app',
+            },
+          },
+          flyway: {
+            schemas: [],
+          },
+        },
+        { onWarning: (msg) => warnings.push(msg) }
+      );
+
+      expect(result.Migrations?.DefaultSchema).toBeUndefined();
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]).toContain('[flyway].schemas');
+      expect(warnings[0]).toContain('dbo');
+      expect(warnings[0]).toContain('[flyway].defaultSchema');
+    });
+
     it('surfaces JDBC URL property warnings through the warning handler', () => {
       const warnings: string[] = [];
       const result = TranslateFlywayToml(

@@ -239,7 +239,7 @@ Property names are matched case-insensitively, Microsoft JDBC brace-escaped valu
 | `;databaseName=X` (or `;database=X`) | `Database.Database` | |
 | `;encrypt=true\|false` | `Database.Options.Encrypt` | Optional; defaults to `true` in `flyway.toml` (matching Microsoft JDBC Driver 10.2+) |
 | `;trustServerCertificate=true\|false` | `Database.Options.TrustServerCertificate` | Optional; defaults to `false` in `flyway.toml` (matching Microsoft JDBC Driver 10.2+) |
-| `;loginTimeout=N` | `Database.Options.ConnectionTimeout` | Converted from seconds to milliseconds (`N × 1000`) |
+| `;loginTimeout=N` | `Database.Options.ConnectionTimeout` | Converted from seconds to milliseconds (`N × 1000`); `0` is treated as unset (default timeout, matching Microsoft's SQL Server JDBC driver) |
 | `;applicationName=X` | `Database.Options.AppName` | Parsed by JDBC parser (when supported by config type) |
 | `;integratedSecurity=true` | **Hard error** | Windows integrated auth is not supported (see below) |
 | Any other property | Warn and skip | Logged by key name instead of silently dropped |
@@ -253,6 +253,7 @@ The following Flyway features are intentionally out of scope and fail fast (or a
 - **Windows integrated authentication (`integratedSecurity=true`)** — fails at config-load time; use SQL Server login credentials (`user` / `password`) in `[environments.<name>]`.
 - **`classpath:` location prefixes** (and non-`filesystem:` URI schemes) — JVM-only; fails at config-load time with instructions to convert to `filesystem:`.
 - **Non–SQL-Server JDBC URLs** (`jdbc:postgresql://`, `jdbc:mysql://`, etc.) — `flyway.toml` JDBC translation currently supports `jdbc:sqlserver://` only.
+- **`[flyway].schemas` / `[environments.<name>].schemas` (multi-schema management)** — ignored with a warning. Unlike Flyway, which defaults `defaultSchema` to the first entry of `schemas` when `defaultSchema` is omitted, Skyway falls back to `dbo` (which could treat a database whose history table lives in another schema as unmigrated). Set `[flyway].defaultSchema` explicitly (or pass `--schema` / `SKYWAY_SCHEMA`) when targeting a non-`dbo` schema.
 - **Non-environment Flyway property resolvers** (such as `${vault...}`, `${awsSecretsManager...}`, `${gcpSecretManager...}`) — only `${VAR}` and `${env.VAR}` environment variable interpolation are supported.
 
 ### Lock Timeout

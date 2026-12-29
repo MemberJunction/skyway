@@ -17,7 +17,7 @@ export interface ParsedJdbcSqlServerOptions {
   /** Whether to trust self-signed certificates (`trustServerCertificate=true|false`) */
   TrustServerCertificate?: boolean;
 
-  /** Connection timeout in milliseconds (`loginTimeout` seconds × 1000) */
+  /** Connection timeout in milliseconds (`loginTimeout` seconds × 1000; omitted when `loginTimeout=0`, which means default timeout in Microsoft's JDBC driver) */
   ConnectionTimeout?: number;
 
   /** Application name (`applicationName=...`), parsed for future config support */
@@ -65,7 +65,7 @@ const DEFAULT_SQLSERVER_PORT = 1433;
  * - `databaseName` (or `database`) → `Database`
  * - `encrypt` → `Options.Encrypt`
  * - `trustServerCertificate` → `Options.TrustServerCertificate`
- * - `loginTimeout` (seconds) → `Options.ConnectionTimeout` (milliseconds)
+ * - `loginTimeout` (seconds) → `Options.ConnectionTimeout` (milliseconds; `0` means default system timeout and leaves `ConnectionTimeout` unset)
  * - `applicationName` → `Options.AppName`
  * - `integratedSecurity=true` → throws actionable error
  * - Any other property → logged into `Warnings` and skipped
@@ -107,7 +107,6 @@ export function ParseJdbcSqlServerUrl(url: string): ParsedJdbcSqlServerUrl {
   let explicitPort: number | undefined = authorityPort;
   let database: string | undefined;
   const options: ParsedJdbcSqlServerOptions = {};
-  let hasOptions = false;
   const warnings: string[] = [];
 
   const parsedProperties = parseJdbcProperties(rawProperties, urlContext);
@@ -139,23 +138,27 @@ export function ParseJdbcSqlServerUrl(url: string): ParsedJdbcSqlServerUrl {
       }
       case 'encrypt': {
         options.Encrypt = parseJdbcBoolean(value, rawKey, urlContext);
-        hasOptions = true;
         break;
       }
       case 'trustservercertificate': {
         options.TrustServerCertificate = parseJdbcBoolean(value, rawKey, urlContext);
-        hasOptions = true;
         break;
       }
       case 'logintimeout': {
         const seconds = parseJdbcTimeoutSeconds(value, rawKey, urlContext);
-        options.ConnectionTimeout = Math.round(seconds * 1000);
-        hasOptions = true;
+        if (seconds === 0) {
+          // In Microsoft's SQL Server JDBC driver, loginTimeout=0 means "use the
+          // default system timeout" (not 0 ms, which would cause tedious to fail
+          // immediately). Leave ConnectionTimeout unset so the provider's 30 s
+          // default applies.
+          delete options.ConnectionTimeout;
+        } else {
+          options.ConnectionTimeout = Math.max(1, Math.round(seconds * 1000));
+        }
         break;
       }
       case 'applicationname': {
         options.AppName = value;
-        hasOptions = true;
         break;
       }
       case 'integratedsecurity': {
@@ -201,7 +204,7 @@ export function ParseJdbcSqlServerUrl(url: string): ParsedJdbcSqlServerUrl {
   if (database !== undefined) {
     result.Database = database;
   }
-  if (hasOptions) {
+  if (Object.keys(options).length > 0) {
     result.Options = options;
   }
   return result;
