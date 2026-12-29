@@ -157,25 +157,16 @@ function translateEnvironmentBlock(
         if (parsedUrl.Database !== undefined) {
           db.Database = parsedUrl.Database;
         }
-        if (parsedUrl.Options !== undefined) {
-          const dbOptions: DatabaseConnectionOptions = {};
-          let hasOption = false;
-          if (parsedUrl.Options.Encrypt !== undefined) {
-            dbOptions.Encrypt = parsedUrl.Options.Encrypt;
-            hasOption = true;
-          }
-          if (parsedUrl.Options.TrustServerCertificate !== undefined) {
-            dbOptions.TrustServerCertificate = parsedUrl.Options.TrustServerCertificate;
-            hasOption = true;
-          }
-          if (parsedUrl.Options.ConnectionTimeout !== undefined) {
-            dbOptions.ConnectionTimeout = parsedUrl.Options.ConnectionTimeout;
-            hasOption = true;
-          }
-          if (hasOption) {
-            db.Options = dbOptions;
-          }
+        // Apply Microsoft SQL Server JDBC Driver 10.2+ defaults when omitted from the URL
+        // so migrating Flyway 10+ users do not silently lose TLS encryption or certificate validation.
+        const dbOptions: DatabaseConnectionOptions = {
+          Encrypt: parsedUrl.Options?.Encrypt ?? true,
+          TrustServerCertificate: parsedUrl.Options?.TrustServerCertificate ?? false,
+        };
+        if (parsedUrl.Options?.ConnectionTimeout !== undefined) {
+          dbOptions.ConnectionTimeout = parsedUrl.Options.ConnectionTimeout;
         }
+        db.Options = dbOptions;
         hasDbField = true;
         break;
       }
@@ -256,19 +247,18 @@ function translateFlywayBlock(
         break;
       }
       case 'baselineOnMigrate': {
-        if (typeof value !== 'boolean') {
-          throw new Error(
-            `Invalid [flyway].baselineOnMigrate in ${fileName}: expected a boolean.`
-          );
-        }
-        migrations.BaselineOnMigrate = value;
+        migrations.BaselineOnMigrate = parseFlywayBoolean(
+          value,
+          '[flyway].baselineOnMigrate',
+          fileName
+        );
         hasMigrationsField = true;
         break;
       }
       case 'baselineVersion': {
         if (typeof value === 'string') {
           migrations.BaselineVersion = value;
-        } else if (typeof value === 'number') {
+        } else if (typeof value === 'number' && Number.isFinite(value)) {
           migrations.BaselineVersion = String(value);
         } else {
           throw new Error(
@@ -279,12 +269,7 @@ function translateFlywayBlock(
         break;
       }
       case 'outOfOrder': {
-        if (typeof value !== 'boolean') {
-          throw new Error(
-            `Invalid [flyway].outOfOrder in ${fileName}: expected a boolean.`
-          );
-        }
-        migrations.OutOfOrder = value;
+        migrations.OutOfOrder = parseFlywayBoolean(value, '[flyway].outOfOrder', fileName);
         hasMigrationsField = true;
         break;
       }
@@ -298,7 +283,10 @@ function translateFlywayBlock(
         for (const [pKey, pValue] of Object.entries(value)) {
           if (typeof pValue === 'string') {
             imported[pKey] = pValue;
-          } else if (typeof pValue === 'number' || typeof pValue === 'boolean') {
+          } else if (
+            (typeof pValue === 'number' && Number.isFinite(pValue)) ||
+            typeof pValue === 'boolean'
+          ) {
             imported[pKey] = String(pValue);
           } else {
             throw new Error(
@@ -341,6 +329,22 @@ function translateLocation(location: string, fileName: string): string {
   throw new Error(
     `Unsupported migration location "${location}" in ${fileName}: unrecognised prefix "${prefix}:". Skyway supports "filesystem:" or plain filesystem paths.`
   );
+}
+
+function parseFlywayBoolean(value: unknown, keyPath: string, fileName: string): boolean {
+  if (typeof value === 'boolean') {
+    return value;
+  }
+  if (typeof value === 'string') {
+    const lower = value.trim().toLowerCase();
+    if (lower === 'true') {
+      return true;
+    }
+    if (lower === 'false') {
+      return false;
+    }
+  }
+  throw new Error(`Invalid ${keyPath} in ${fileName}: expected a boolean.`);
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {

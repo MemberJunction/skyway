@@ -65,14 +65,23 @@ describe('ParseJdbcSqlServerUrl', () => {
       });
     });
 
-    it('parses named instance combined with explicit port', () => {
+    it('drops named instance and warns when an explicit port is also specified (JDBC port precedence)', () => {
       const result = ParseJdbcSqlServerUrl('jdbc:sqlserver://hostA\\SQLEXPRESS:1434;databaseName=a');
-      expect(result).toEqual({
-        Server: 'hostA\\SQLEXPRESS',
-        Port: 1434,
-        Database: 'a',
-        Warnings: [],
-      });
+      expect(result.Server).toBe('hostA');
+      expect(result.Port).toBe(1434);
+      expect(result.Database).toBe('a');
+      expect(result.Warnings).toHaveLength(1);
+      expect(result.Warnings[0]).toContain('SQLEXPRESS');
+      expect(result.Warnings[0]).toContain('1434');
+    });
+
+    it('drops named instance and warns even when the explicit port is 1433', () => {
+      const result = ParseJdbcSqlServerUrl('jdbc:sqlserver://hostA\\SQLEXPRESS:1433;databaseName=a');
+      expect(result.Server).toBe('hostA');
+      expect(result.Port).toBe(1433);
+      expect(result.Warnings).toHaveLength(1);
+      expect(result.Warnings[0]).toContain('SQLEXPRESS');
+      expect(result.Warnings[0]).toContain('1433');
     });
   });
 
@@ -188,6 +197,26 @@ describe('ParseJdbcSqlServerUrl', () => {
       'jdbc:sqlserver://h;databaseName=%E0%A4%A',
     ])('hard-errors on malformed property: %s', (url) => {
       expect(() => ParseJdbcSqlServerUrl(url)).toThrow();
+    });
+
+    it.each([
+      'jdbc:sqlserver://h;databaseName=a;user=sa;password=SUPER_SECRET_PW;encrypt=strict',
+      'jdbc:sqlserver://h;user=sa;password=SUPER_SECRET_PW;notakeyvalue',
+      'jdbc:sqlserver://h;password:SUPER_SECRET_PW',
+      'jdbc:sqlserver://h;=SUPER_SECRET_PW',
+      'jdbc:sqlserver://h;password=SUPER_SECRET_PW%ZZ',
+      'jdbc:sqlserver://h;databaseName=a;password=SUPER_SECRET_PW;loginTimeout=bad',
+      'jdbc:sqlserver://sa:SUPER_SECRET_PW@h:1433;databaseName=a',
+      'jdbc:postgresql://sa:SUPER_SECRET_PW@h:5432/db?password=SUPER_SECRET_PW',
+    ])('never exposes embedded secrets in parse errors: %s', (url) => {
+      let errorMessage = '';
+      try {
+        ParseJdbcSqlServerUrl(url);
+      } catch (err) {
+        errorMessage = err instanceof Error ? err.message : String(err);
+      }
+      expect(errorMessage).not.toBe('');
+      expect(errorMessage).not.toContain('SUPER_SECRET_PW');
     });
   });
 });

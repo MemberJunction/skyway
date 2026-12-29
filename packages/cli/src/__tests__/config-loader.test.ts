@@ -419,6 +419,333 @@ password = "pw"
       expect(cfg.Database?.Options?.TrustServerCertificate).toBe(false);
       expect(cfg.Database?.Options?.ConnectionTimeout).toBe(30000);
     });
+
+    it('supports Flyway ${env.VAR} resolver syntax in flyway.toml', () => {
+      setEnv('DBH', 'db.internal');
+      setEnv('DBN', 'flyway_app');
+      setEnv('DBP', 'env-prefixed-secret');
+      setEnv('PROD_ONLY', undefined);
+      writeFile(
+        'flyway.toml',
+        `
+[flyway]
+environment = "dev"
+
+[environments.dev]
+url = "jdbc:sqlserver://\${env.DBH}:14330;databaseName=\${env.DBN}"
+user = "sa"
+password = "\${env.DBP}"
+
+[environments.prod]
+url = "jdbc:sqlserver://prod.internal:1433;databaseName=prod"
+user = "sa"
+password = "\${env.PROD_ONLY}"
+`
+      );
+      const cfg = LoadConfig({}, tmpDir);
+      expect(cfg.Database?.Server).toBe('db.internal');
+      expect(cfg.Database?.Port).toBe(14330);
+      expect(cfg.Database?.Database).toBe('flyway_app');
+      expect(cfg.Database?.Password).toBe('env-prefixed-secret');
+    });
+
+    it('fails fast naming the variable when ${env.VAR} is undefined in flyway.toml', () => {
+      setEnv('MISSING_FLYWAY_ENV', undefined);
+      writeFile(
+        'flyway.toml',
+        `
+[environments.default]
+url = "jdbc:sqlserver://localhost:1433;databaseName=app"
+user = "sa"
+password = "\${env.MISSING_FLYWAY_ENV}"
+`
+      );
+      expect(() => LoadConfig({}, tmpDir)).toThrow(/MISSING_FLYWAY_ENV/);
+    });
+
+    it('does not leak an interpolated JDBC password when URL parsing fails', () => {
+      setEnv('JDBC_EMBEDDED_SECRET', 'NEVER_PRINT_THIS_SECRET');
+      writeFile(
+        'flyway.toml',
+        `
+[environments.default]
+url = "jdbc:sqlserver://h;databaseName=a;user=sa;password=\${JDBC_EMBEDDED_SECRET};encrypt=strict"
+user = "sa"
+password = "pw"
+`
+      );
+      let caught = '';
+      try {
+        LoadConfig({}, tmpDir);
+      } catch (err) {
+        caught = err instanceof Error ? err.message : String(err);
+      }
+      expect(caught).toContain('encrypt');
+      expect(caught).not.toContain('NEVER_PRINT_THIS_SECRET');
+    });
+
+    it('defaults flyway.toml without encrypt/trustServerCertificate to Encrypt=true and TrustServerCertificate=false', () => {
+      writeFile(
+        'flyway.toml',
+        `
+[environments.default]
+url = "jdbc:sqlserver://prod.internal;databaseName=app"
+user = "sa"
+password = "pw"
+`
+      );
+      const cfg = LoadConfig({}, tmpDir);
+      expect(cfg.Database?.Options?.Encrypt).toBe(true);
+      expect(cfg.Database?.Options?.TrustServerCertificate).toBe(false);
+
+      // CLI --trust-server-certificate still overrides the JDBC default
+      const overridden = LoadConfig({ TrustServerCertificate: true }, tmpDir);
+      expect(overridden.Database?.Options?.Encrypt).toBe(true);
+      expect(overridden.Database?.Options?.TrustServerCertificate).toBe(true);
+    });
+  });
+
+  describe('strict config validation and unambiguous type coercion (JSON and skyway.toml)', () => {
+    it('coerces interpolated Port = "${MYPORT}" to a number in skyway.json and skyway.toml', () => {
+      setEnv('MYPORT', '14330');
+
+      const jsonDir = path.join(tmpDir, 'json-port-env');
+      fs.mkdirSync(jsonDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(jsonDir, 'skyway.json'),
+        JSON.stringify({
+          Database: {
+            Server: 'localhost',
+            Port: '${MYPORT}',
+            Database: 'app',
+            User: 'sa',
+            Password: 'pw',
+          },
+        })
+      );
+      const fromJson = LoadConfig({}, jsonDir);
+      expect(fromJson.Database?.Port).toBe(14330);
+
+      const tomlDir = path.join(tmpDir, 'toml-port-env');
+      fs.mkdirSync(tomlDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(tomlDir, 'skyway.toml'),
+        `
+[Database]
+Server = "localhost"
+Port = "\${MYPORT}"
+Database = "app"
+User = "sa"
+Password = "pw"
+`
+      );
+      const fromToml = LoadConfig({}, tomlDir);
+      expect(fromToml.Database?.Port).toBe(14330);
+    });
+
+    it('coerces string Port with postgresql dialect in skyway.json and skyway.toml', () => {
+      const jsonDir = path.join(tmpDir, 'pg-json');
+      fs.mkdirSync(jsonDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(jsonDir, 'skyway.json'),
+        JSON.stringify({
+          Database: {
+            Dialect: 'postgresql',
+            Server: 'pg.local',
+            Port: '6432',
+            Database: 'app',
+            User: 'postgres',
+            Password: 'pw',
+          },
+        })
+      );
+      const fromJson = LoadConfig({}, jsonDir);
+      expect(fromJson.Database?.Dialect).toBe('postgresql');
+      expect(fromJson.Database?.Port).toBe(6432);
+      expect(fromJson.Provider?.Config.Port).toBe(6432);
+
+      const tomlDir = path.join(tmpDir, 'pg-toml');
+      fs.mkdirSync(tomlDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(tomlDir, 'skyway.toml'),
+        `
+[Database]
+Dialect = "postgresql"
+Server = "pg.local"
+Port = "6432"
+Database = "app"
+User = "postgres"
+Password = "pw"
+`
+      );
+      const fromToml = LoadConfig({}, tomlDir);
+      expect(fromToml.Database?.Dialect).toBe('postgresql');
+      expect(fromToml.Database?.Port).toBe(6432);
+      expect(fromToml.Provider?.Config.Port).toBe(6432);
+    });
+
+    it('coerces numeric BaselineVersion to string in skyway.json and skyway.toml', () => {
+      const jsonDir = path.join(tmpDir, 'bv-json');
+      fs.mkdirSync(jsonDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(jsonDir, 'skyway.json'),
+        JSON.stringify({
+          Database: { Server: 'localhost', Database: 'app', User: 'sa', Password: 'pw' },
+          Migrations: { BaselineVersion: 202601010000 },
+        })
+      );
+      expect(LoadConfig({}, jsonDir).Migrations.BaselineVersion).toBe('202601010000');
+
+      const tomlDir = path.join(tmpDir, 'bv-toml');
+      fs.mkdirSync(tomlDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(tomlDir, 'skyway.toml'),
+        `
+[Database]
+Server = "localhost"
+Database = "app"
+User = "sa"
+Password = "pw"
+
+[Migrations]
+BaselineVersion = 202601010000
+`
+      );
+      expect(LoadConfig({}, tomlDir).Migrations.BaselineVersion).toBe('202601010000');
+    });
+
+    it('coerces unambiguous string booleans and numeric timeout strings', () => {
+      setEnv('FLAG_TRUE', 'true');
+      setEnv('FLAG_FALSE', 'false');
+      setEnv('TIMEOUT_MS', '45000');
+      writeFile(
+        'skyway.json',
+        JSON.stringify({
+          Database: {
+            Server: 'localhost',
+            Database: 'app',
+            User: 'sa',
+            Password: 'pw',
+            Options: {
+              Encrypt: '${FLAG_TRUE}',
+              TrustServerCertificate: '${FLAG_FALSE}',
+              RequestTimeout: '${TIMEOUT_MS}',
+              ConnectionTimeout: '15000',
+              LockTimeout: '5000',
+            },
+          },
+          Migrations: {
+            BaselineOnMigrate: 'true',
+            OutOfOrder: 'false',
+          },
+          DryRun: 'true',
+          Verbose: 'false',
+        })
+      );
+      const cfg = LoadConfig({}, tmpDir);
+      expect(cfg.Database?.Options?.Encrypt).toBe(true);
+      expect(cfg.Database?.Options?.TrustServerCertificate).toBe(false);
+      expect(cfg.Database?.Options?.RequestTimeout).toBe(45000);
+      expect(cfg.Database?.Options?.ConnectionTimeout).toBe(15000);
+      expect(cfg.Database?.Options?.LockTimeout).toBe(5000);
+      expect(cfg.Migrations.BaselineOnMigrate).toBe(true);
+      expect(cfg.Migrations.OutOfOrder).toBe(false);
+      expect(cfg.DryRun).toBe(true);
+      expect(cfg.Verbose).toBe(false);
+    });
+
+    it('throws naming key and file on invalid Encrypt value in skyway.json and skyway.toml (no silent downgrade)', () => {
+      const jsonDir = path.join(tmpDir, 'bad-enc-json');
+      fs.mkdirSync(jsonDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(jsonDir, 'skyway.json'),
+        JSON.stringify({
+          Database: {
+            Server: 'localhost',
+            Database: 'app',
+            User: 'sa',
+            Password: 'pw',
+            Options: { Encrypt: 'strict', TrustServerCertificate: 'false' },
+          },
+        })
+      );
+      expect(() => LoadConfig({}, jsonDir)).toThrow(/Encrypt.*skyway\.json|skyway\.json.*Encrypt/i);
+
+      const tomlDir = path.join(tmpDir, 'bad-enc-toml');
+      fs.mkdirSync(tomlDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(tomlDir, 'skyway.toml'),
+        `
+[Database]
+Server = "localhost"
+Database = "app"
+User = "sa"
+Password = "pw"
+
+[Database.Options]
+Encrypt = "strict"
+TrustServerCertificate = "false"
+`
+      );
+      expect(() => LoadConfig({}, tomlDir)).toThrow(/Encrypt.*skyway\.toml|skyway\.toml.*Encrypt/i);
+    });
+
+    it('throws naming key and file on string Locations in skyway.json and skyway.toml (no silent default fallback)', () => {
+      const jsonDir = path.join(tmpDir, 'bad-loc-json');
+      fs.mkdirSync(jsonDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(jsonDir, 'skyway.json'),
+        JSON.stringify({
+          Database: { Server: 'localhost', Database: 'app', User: 'sa', Password: 'pw' },
+          Migrations: { Locations: './db/migrations' },
+        })
+      );
+      expect(() => LoadConfig({}, jsonDir)).toThrow(/Locations.*skyway\.json|skyway\.json.*Locations/i);
+
+      const tomlDir = path.join(tmpDir, 'bad-loc-toml');
+      fs.mkdirSync(tomlDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(tomlDir, 'skyway.toml'),
+        `
+[Database]
+Server = "localhost"
+Database = "app"
+User = "sa"
+Password = "pw"
+
+[Migrations]
+Locations = "./db/migrations"
+`
+      );
+      expect(() => LoadConfig({}, tomlDir)).toThrow(/Locations.*skyway\.toml|skyway\.toml.*Locations/i);
+    });
+
+    it('throws naming key and file on non-numeric Port or invalid Dialect/TransactionMode', () => {
+      writeFile(
+        'skyway.json',
+        JSON.stringify({
+          Database: { Server: 'localhost', Port: 'not-a-port', Database: 'app', User: 'sa', Password: 'pw' },
+        })
+      );
+      expect(() => LoadConfig({}, tmpDir)).toThrow(/Port.*skyway\.json|skyway\.json.*Port/i);
+
+      writeFile(
+        'skyway.json',
+        JSON.stringify({
+          Database: { Dialect: 'mysql', Server: 'localhost', Database: 'app', User: 'sa', Password: 'pw' },
+        })
+      );
+      expect(() => LoadConfig({}, tmpDir)).toThrow(/Dialect.*skyway\.json|skyway\.json.*Dialect/i);
+
+      writeFile(
+        'skyway.json',
+        JSON.stringify({
+          Database: { Server: 'localhost', Database: 'app', User: 'sa', Password: 'pw' },
+          TransactionMode: 'invalid-mode',
+        })
+      );
+      expect(() => LoadConfig({}, tmpDir)).toThrow(/TransactionMode.*skyway\.json|skyway\.json.*TransactionMode/i);
+    });
   });
 
   describe('end-to-end flyway.toml fixture execution (in-memory provider)', () => {

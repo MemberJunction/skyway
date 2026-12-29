@@ -73,19 +73,31 @@ const DEFAULT_SQLSERVER_PORT = 1433;
 export function ParseJdbcSqlServerUrl(url: string): ParsedJdbcSqlServerUrl {
   const trimmed = url.trim();
   if (trimmed.slice(0, JDBC_SQLSERVER_PREFIX.length).toLowerCase() !== JDBC_SQLSERVER_PREFIX) {
+    const schemeMatch = /^([a-zA-Z][a-zA-Z0-9+.:-]*:\/\/)/.exec(trimmed);
+    if (schemeMatch) {
+      throw new Error(
+        `Unsupported JDBC URL scheme "${schemeMatch[1]}": only ${JDBC_SQLSERVER_PREFIX} URLs are supported.`
+      );
+    }
     throw new Error(
-      `Unsupported JDBC URL "${url}": only ${JDBC_SQLSERVER_PREFIX} URLs are supported.`
+      `Unsupported JDBC URL: only ${JDBC_SQLSERVER_PREFIX} URLs are supported.`
     );
   }
 
   const remainder = trimmed.slice(JDBC_SQLSERVER_PREFIX.length);
   const [rawAuthority, ...propertySegments] = remainder.split(';');
-  const { server, port } = parseAuthority(rawAuthority, url);
+  const { server, port, safeAuthority, warning: authorityWarning } = parseAuthority(rawAuthority);
+  // Error messages reference only the sanitized authority so embedded or interpolated
+  // credentials in JDBC URL properties can never leak into logs.
+  const urlContext = `${JDBC_SQLSERVER_PREFIX}${safeAuthority}`;
 
   let database: string | undefined;
   const options: ParsedJdbcSqlServerOptions = {};
   let hasOptions = false;
   const warnings: string[] = [];
+  if (authorityWarning) {
+    warnings.push(authorityWarning);
+  }
 
   for (const rawSegment of propertySegments) {
     const segment = rawSegment.trim();
@@ -96,14 +108,14 @@ export function ParseJdbcSqlServerUrl(url: string): ParsedJdbcSqlServerUrl {
     const eqIdx = segment.indexOf('=');
     if (eqIdx === -1) {
       throw new Error(
-        `Invalid SQL Server JDBC URL "${url}": malformed property "${segment}" (expected key=value).`
+        `Invalid SQL Server JDBC URL "${urlContext}": malformed property segment (expected key=value).`
       );
     }
 
     const rawKey = segment.slice(0, eqIdx).trim();
     if (rawKey === '') {
       throw new Error(
-        `Invalid SQL Server JDBC URL "${url}": malformed property "${segment}" (missing property name).`
+        `Invalid SQL Server JDBC URL "${urlContext}": malformed property segment (missing property name before "=").`
       );
     }
 
@@ -113,7 +125,7 @@ export function ParseJdbcSqlServerUrl(url: string): ParsedJdbcSqlServerUrl {
       value = decodeURIComponent(rawValue);
     } catch {
       throw new Error(
-        `Invalid SQL Server JDBC URL "${url}": malformed URL-encoded value for property "${rawKey}".`
+        `Invalid SQL Server JDBC URL "${urlContext}": malformed URL-encoded value for property "${rawKey}".`
       );
     }
 
@@ -123,24 +135,24 @@ export function ParseJdbcSqlServerUrl(url: string): ParsedJdbcSqlServerUrl {
       case 'database': {
         if (value === '') {
           throw new Error(
-            `Invalid SQL Server JDBC URL "${url}": property "${rawKey}" cannot be empty.`
+            `Invalid SQL Server JDBC URL "${urlContext}": property "${rawKey}" cannot be empty.`
           );
         }
         database = value;
         break;
       }
       case 'encrypt': {
-        options.Encrypt = parseJdbcBoolean(value, rawKey, url);
+        options.Encrypt = parseJdbcBoolean(value, rawKey, urlContext);
         hasOptions = true;
         break;
       }
       case 'trustservercertificate': {
-        options.TrustServerCertificate = parseJdbcBoolean(value, rawKey, url);
+        options.TrustServerCertificate = parseJdbcBoolean(value, rawKey, urlContext);
         hasOptions = true;
         break;
       }
       case 'logintimeout': {
-        const seconds = parseJdbcTimeoutSeconds(value, rawKey, url);
+        const seconds = parseJdbcTimeoutSeconds(value, rawKey, urlContext);
         options.ConnectionTimeout = Math.round(seconds * 1000);
         hasOptions = true;
         break;
@@ -151,7 +163,7 @@ export function ParseJdbcSqlServerUrl(url: string): ParsedJdbcSqlServerUrl {
         break;
       }
       case 'integratedsecurity': {
-        const enabled = parseJdbcBoolean(value, rawKey, url);
+        const enabled = parseJdbcBoolean(value, rawKey, urlContext);
         if (enabled) {
           throw new Error(INTEGRATED_SECURITY_ERROR_MESSAGE);
         }
@@ -178,14 +190,25 @@ export function ParseJdbcSqlServerUrl(url: string): ParsedJdbcSqlServerUrl {
   return result;
 }
 
-function parseAuthority(rawAuthority: string, fullUrl: string): { server: string; port: number } {
+function sanitizeAuthorityForError(authority: string): string {
+  // Redact user:password@ if someone accidentally passed userinfo in the authority.
+  return authority.replace(/^([^:@]+):([^@]*)@/, '$1:[REDACTED]@');
+}
+
+function parseAuthority(rawAuthority: string): {
+  server: string;
+  port: number;
+  safeAuthority: string;
+  warning?: string;
+} {
   const authority = rawAuthority.trim();
+  const safeAuthority = sanitizeAuthorityForError(authority);
   if (authority === '') {
-    throw new Error(`Invalid SQL Server JDBC URL "${fullUrl}": missing server host.`);
+    throw new Error('Invalid SQL Server JDBC URL: missing server host.');
   }
   if (/[\/\s]/.test(authority)) {
     throw new Error(
-      `Invalid SQL Server JDBC URL "${fullUrl}": malformed authority "${authority}".`
+      `Invalid SQL Server JDBC URL: malformed authority "${safeAuthority}".`
     );
   }
 
@@ -194,37 +217,43 @@ function parseAuthority(rawAuthority: string, fullUrl: string): { server: string
     const closeIdx = authority.indexOf(']');
     if (closeIdx <= 1) {
       throw new Error(
-        `Invalid SQL Server JDBC URL "${fullUrl}": malformed IPv6 authority "${authority}".`
+        `Invalid SQL Server JDBC URL: malformed IPv6 authority "${safeAuthority}".`
       );
     }
     const ipv6Host = authority.slice(1, closeIdx);
     const tail = authority.slice(closeIdx + 1);
     if (tail === '') {
-      return { server: ipv6Host, port: DEFAULT_SQLSERVER_PORT };
+      return { server: ipv6Host, port: DEFAULT_SQLSERVER_PORT, safeAuthority };
     }
     if (tail.startsWith(':')) {
-      return { server: ipv6Host, port: parsePort(tail.slice(1), fullUrl) };
+      return {
+        server: ipv6Host,
+        port: parsePort(tail.slice(1), safeAuthority),
+        safeAuthority,
+      };
     }
     throw new Error(
-      `Invalid SQL Server JDBC URL "${fullUrl}": malformed authority "${authority}".`
+      `Invalid SQL Server JDBC URL: malformed authority "${safeAuthority}".`
     );
   }
 
   const colonParts = authority.split(':');
   if (colonParts.length > 2) {
     throw new Error(
-      `Invalid SQL Server JDBC URL "${fullUrl}": malformed authority "${authority}".`
+      `Invalid SQL Server JDBC URL: malformed authority "${safeAuthority}".`
     );
   }
 
   const hostAndInstance = colonParts[0];
-  const port =
-    colonParts.length === 2 ? parsePort(colonParts[1], fullUrl) : DEFAULT_SQLSERVER_PORT;
+  const hasExplicitPort = colonParts.length === 2;
+  const port = hasExplicitPort
+    ? parsePort(colonParts[1], safeAuthority)
+    : DEFAULT_SQLSERVER_PORT;
 
   const backslashParts = hostAndInstance.split('\\');
   if (backslashParts.length > 2) {
     throw new Error(
-      `Invalid SQL Server JDBC URL "${fullUrl}": malformed authority "${authority}".`
+      `Invalid SQL Server JDBC URL: malformed authority "${safeAuthority}".`
     );
   }
 
@@ -232,35 +261,47 @@ function parseAuthority(rawAuthority: string, fullUrl: string): { server: string
     const [host, instance] = backslashParts;
     if (host === '' || instance === '') {
       throw new Error(
-        `Invalid SQL Server JDBC URL "${fullUrl}": malformed named instance "${authority}".`
+        `Invalid SQL Server JDBC URL: malformed named instance "${safeAuthority}".`
       );
     }
-    return { server: `${host}\\${instance}`, port };
+    if (hasExplicitPort) {
+      // In Microsoft's SQL Server JDBC driver, an explicit port takes precedence
+      // over a named instance. Passing `host\instance` to mssql/tedious would cause
+      // mssql to extract `instanceName` and delete `port`, breaking direct-port
+      // connections whenever SQL Browser is unavailable.
+      return {
+        server: host,
+        port,
+        safeAuthority,
+        warning: `JDBC URL specifies both named instance "${instance}" and explicit port ${port}; using port ${port} and ignoring instance name "${instance}" (matching SQL Server JDBC driver precedence).`,
+      };
+    }
+    return { server: `${host}\\${instance}`, port, safeAuthority };
   }
 
   if (hostAndInstance === '') {
-    throw new Error(`Invalid SQL Server JDBC URL "${fullUrl}": missing server host.`);
+    throw new Error('Invalid SQL Server JDBC URL: missing server host.');
   }
 
-  return { server: hostAndInstance, port };
+  return { server: hostAndInstance, port, safeAuthority };
 }
 
-function parsePort(portStr: string, fullUrl: string): number {
+function parsePort(portStr: string, safeAuthority: string): number {
   if (!/^\d+$/.test(portStr)) {
     throw new Error(
-      `Invalid SQL Server JDBC URL "${fullUrl}": invalid port "${portStr}".`
+      `Invalid SQL Server JDBC URL (authority "${safeAuthority}"): invalid port "${portStr}".`
     );
   }
   const port = Number(portStr);
   if (!Number.isInteger(port) || port < 1 || port > 65535) {
     throw new Error(
-      `Invalid SQL Server JDBC URL "${fullUrl}": port ${portStr} is out of range (1-65535).`
+      `Invalid SQL Server JDBC URL (authority "${safeAuthority}"): port ${portStr} is out of range (1-65535).`
     );
   }
   return port;
 }
 
-function parseJdbcBoolean(value: string, key: string, fullUrl: string): boolean {
+function parseJdbcBoolean(value: string, key: string, urlContext: string): boolean {
   const lower = value.toLowerCase();
   if (lower === 'true') {
     return true;
@@ -269,20 +310,20 @@ function parseJdbcBoolean(value: string, key: string, fullUrl: string): boolean 
     return false;
   }
   throw new Error(
-    `Invalid SQL Server JDBC URL "${fullUrl}": property "${key}" must be "true" or "false" (got "${value}").`
+    `Invalid SQL Server JDBC URL "${urlContext}": property "${key}" must be "true" or "false" (got "${value}").`
   );
 }
 
-function parseJdbcTimeoutSeconds(value: string, key: string, fullUrl: string): number {
+function parseJdbcTimeoutSeconds(value: string, key: string, urlContext: string): number {
   if (!/^\d+(\.\d+)?$/.test(value)) {
     throw new Error(
-      `Invalid SQL Server JDBC URL "${fullUrl}": property "${key}" must be a non-negative number of seconds (got "${value}").`
+      `Invalid SQL Server JDBC URL "${urlContext}": property "${key}" must be a non-negative number of seconds (got "${value}").`
     );
   }
   const seconds = Number(value);
   if (!Number.isFinite(seconds) || seconds < 0) {
     throw new Error(
-      `Invalid SQL Server JDBC URL "${fullUrl}": property "${key}" must be a non-negative number of seconds (got "${value}").`
+      `Invalid SQL Server JDBC URL "${urlContext}": property "${key}" must be a non-negative number of seconds (got "${value}").`
     );
   }
   return seconds;

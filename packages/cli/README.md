@@ -107,7 +107,7 @@ Create a `skyway.json` or `skyway.toml` in your project root, or point Skyway di
 }
 ```
 
-Environment variables in `${VAR}` syntax are expanded across JSON, JS/CJS, and TOML config files (missing variables fail fast with an error naming the variable). A `.env` file is also loaded automatically if present. See the [root README](../../README.md#configuration-files) for the full `flyway.toml` key mapping and SQL Server JDBC URL property table.
+Environment variables in `${VAR}` syntax are expanded across JSON, JS/CJS, and TOML config files (plus Flyway's `${env.VAR}` syntax in `flyway.toml`; missing variables fail fast with an error naming the variable). A `.env` file is also loaded automatically if present. See the [root README](../../README.md#configuration-files) for the full `flyway.toml` key mapping and SQL Server JDBC URL property table.
 
 ## Also Available
 

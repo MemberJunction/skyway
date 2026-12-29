@@ -272,10 +272,22 @@ function loadConfigFile(
 }
 
 /**
+ * Options controlling environment variable interpolation.
+ */
+export interface InterpolateEnvVarsOptions {
+  /**
+   * When true (used for `flyway.toml`), also accepts Flyway's `${env.VAR}`
+   * environment-variable resolver syntax in addition to `${VAR}`.
+   */
+  allowEnvPrefix?: boolean;
+}
+
+/**
  * Recursively interpolates `${VAR}` references in string values using `env`.
  *
- * - Strings: every `${VAR}` is replaced with `env[VAR]`; throws an error
- *   naming `VAR` if `env[VAR]` is undefined.
+ * - Strings: every `${VAR}` (and `${env.VAR}` when `allowEnvPrefix` is true)
+ *   is replaced with the corresponding value from `env`; throws an error
+ *   naming the variable if it is undefined.
  * - Arrays: recursed element-wise.
  * - Plain objects: recursed value-wise; keys are never interpolated.
  * - All other values (numbers, booleans, null, undefined, functions, class
@@ -283,26 +295,40 @@ function loadConfigFile(
  */
 export function interpolateEnvVars(
   value: unknown,
-  env: NodeJS.ProcessEnv = process.env
+  env: NodeJS.ProcessEnv = process.env,
+  options: InterpolateEnvVarsOptions = {}
 ): unknown {
   if (typeof value === 'string') {
-    return value.replace(/\$\{([^}]+)\}/g, (_match, varName: string) => {
-      const resolved = env[varName];
+    return value.replace(/\$\{([^}]+)\}/g, (_match, rawVarName: string) => {
+      if (options.allowEnvPrefix && rawVarName.startsWith('env.')) {
+        const strippedName = rawVarName.slice('env.'.length);
+        if (strippedName.length > 0 && env[strippedName] !== undefined) {
+          return env[strippedName];
+        }
+        if (env[rawVarName] !== undefined) {
+          return env[rawVarName];
+        }
+        const displayName = strippedName.length > 0 ? strippedName : rawVarName;
+        throw new Error(
+          `Environment variable "${displayName}" (referenced as "\${${rawVarName}}") in configuration is not defined.`
+        );
+      }
+      const resolved = env[rawVarName];
       if (resolved === undefined) {
         throw new Error(
-          `Environment variable "${varName}" referenced in configuration is not defined.`
+          `Environment variable "${rawVarName}" referenced in configuration is not defined.`
         );
       }
       return resolved;
     });
   }
   if (Array.isArray(value)) {
-    return value.map((item) => interpolateEnvVars(item, env));
+    return value.map((item) => interpolateEnvVars(item, env, options));
   }
   if (isPlainObject(value)) {
     const interpolated: Record<string, unknown> = {};
     for (const [key, val] of Object.entries(value)) {
-      interpolated[key] = interpolateEnvVars(val, env);
+      interpolated[key] = interpolateEnvVars(val, env, options);
     }
     return interpolated;
   }
@@ -310,9 +336,10 @@ export function interpolateEnvVars(
 }
 
 /**
- * Interpolates `${VAR}` references for a parsed `flyway.toml` document while
- * leaving inactive `[environments.<other>]` blocks untouched so referencing
- * another environment's secrets does not fail the active run.
+ * Interpolates `${VAR}` and Flyway's `${env.VAR}` references for a parsed
+ * `flyway.toml` document while leaving inactive `[environments.<other>]` blocks
+ * untouched so referencing another environment's secrets does not fail the
+ * active run.
  */
 function interpolateFlywayToml(
   parsed: unknown,
@@ -322,10 +349,11 @@ function interpolateFlywayToml(
     return parsed;
   }
 
+  const flywayOptions: InterpolateEnvVarsOptions = { allowEnvPrefix: true };
   const result: Record<string, unknown> = {};
   for (const [key, val] of Object.entries(parsed)) {
     if (key !== 'environments') {
-      result[key] = interpolateEnvVars(val, env);
+      result[key] = interpolateEnvVars(val, env, flywayOptions);
     }
   }
 
@@ -339,7 +367,7 @@ function interpolateFlywayToml(
     const environments: Record<string, unknown> = {};
     for (const [envKey, envVal] of Object.entries(parsed.environments)) {
       environments[envKey] =
-        envKey === activeEnvName ? interpolateEnvVars(envVal, env) : envVal;
+        envKey === activeEnvName ? interpolateEnvVars(envVal, env, flywayOptions) : envVal;
     }
     result.environments = environments;
   } else if (parsed.environments !== undefined) {
@@ -374,7 +402,7 @@ function loadFile(filePath: string): PartialSkywayConfig {
     const interpolated = interpolateEnvVars(parsed);
     const normalized = normalizeConfigKeys(interpolated);
     validateSkywayTomlShape(normalized, filePath);
-    return toPartialSkywayConfig(normalized);
+    return toPartialSkywayConfig(normalized, filePath);
   }
 
   let raw: unknown;
@@ -388,7 +416,7 @@ function loadFile(filePath: string): PartialSkywayConfig {
 
   const interpolated = interpolateEnvVars(raw);
   const normalized = normalizeConfigKeys(interpolated);
-  return toPartialSkywayConfig(normalized);
+  return toPartialSkywayConfig(normalized, filePath);
 }
 
 /**
@@ -459,9 +487,9 @@ function normalizeConfigKeys(obj: unknown): unknown {
   const normalized: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(obj)) {
     const mappedKey = KEY_MAP[key] ?? key;
-    // Recursively normalize nested objects, but skip Placeholders values
-    // (placeholder keys are user-defined and should not be normalized)
-    if (mappedKey === 'Placeholders' && isPlainObject(value)) {
+    // Recursively normalize nested objects, but skip Placeholders and SSL objects
+    // (placeholder keys are user-defined and SSL keys are native TLS options)
+    if ((mappedKey === 'Placeholders' || mappedKey === 'SSL') && isPlainObject(value)) {
       normalized[mappedKey] = value;
     } else {
       normalized[mappedKey] = normalizeConfigKeys(value);
@@ -470,110 +498,309 @@ function normalizeConfigKeys(obj: unknown): unknown {
   return normalized;
 }
 
-function toPartialSkywayConfig(normalized: unknown): PartialSkywayConfig {
+function toPartialSkywayConfig(normalized: unknown, filePath: string): PartialSkywayConfig {
   if (!isPlainObject(normalized)) {
-    return {};
+    throw new Error(
+      `Invalid Skyway configuration in "${filePath}": expected an object or TOML table at the top level.`
+    );
   }
 
   const config: PartialSkywayConfig = {};
 
-  if (isPlainObject(normalized.Database)) {
+  if (normalized.Database !== undefined) {
+    if (!isPlainObject(normalized.Database)) {
+      throw new Error(`Invalid Database in "${filePath}": expected an object.`);
+    }
     const rawDb = normalized.Database;
     const db: Partial<DatabaseConfig> = {};
-    if (rawDb.Dialect === 'sqlserver' || rawDb.Dialect === 'postgresql') {
-      db.Dialect = rawDb.Dialect;
+    if (rawDb.Dialect !== undefined) {
+      if (rawDb.Dialect === 'sqlserver' || rawDb.Dialect === 'postgresql') {
+        db.Dialect = rawDb.Dialect;
+      } else {
+        throw new Error(
+          `Invalid Database.Dialect in "${filePath}": expected "sqlserver" or "postgresql", got ${formatInvalidValue(rawDb.Dialect)}.`
+        );
+      }
     }
-    if (typeof rawDb.Server === 'string') {
-      db.Server = rawDb.Server;
+    if (rawDb.Server !== undefined) {
+      db.Server = parseStringField(rawDb.Server, 'Database.Server', filePath);
     }
-    if (typeof rawDb.Port === 'number') {
-      db.Port = rawDb.Port;
+    if (rawDb.Port !== undefined) {
+      db.Port = parsePortField(rawDb.Port, 'Database.Port', filePath);
     }
-    if (typeof rawDb.Database === 'string') {
-      db.Database = rawDb.Database;
+    if (rawDb.Database !== undefined) {
+      db.Database = parseStringField(rawDb.Database, 'Database.Database', filePath);
     }
-    if (typeof rawDb.User === 'string') {
-      db.User = rawDb.User;
+    if (rawDb.User !== undefined) {
+      db.User = parseStringField(rawDb.User, 'Database.User', filePath);
     }
-    if (typeof rawDb.Password === 'string') {
+    if (rawDb.Password !== undefined) {
+      if (typeof rawDb.Password !== 'string') {
+        throw new Error(
+          `Invalid Database.Password in "${filePath}": expected a string, got ${describeValueType(rawDb.Password)}.`
+        );
+      }
       db.Password = rawDb.Password;
     }
-    if (isPlainObject(rawDb.Options)) {
+    if (rawDb.Options !== undefined) {
+      if (!isPlainObject(rawDb.Options)) {
+        throw new Error(`Invalid Database.Options in "${filePath}": expected an object.`);
+      }
       const rawOpts = rawDb.Options;
       const opts: DatabaseConnectionOptions = {};
-      if (typeof rawOpts.Encrypt === 'boolean') {
-        opts.Encrypt = rawOpts.Encrypt;
+      if (rawOpts.Encrypt !== undefined) {
+        opts.Encrypt = parseBooleanField(rawOpts.Encrypt, 'Database.Options.Encrypt', filePath);
       }
-      if (typeof rawOpts.TrustServerCertificate === 'boolean') {
-        opts.TrustServerCertificate = rawOpts.TrustServerCertificate;
+      if (rawOpts.TrustServerCertificate !== undefined) {
+        opts.TrustServerCertificate = parseBooleanField(
+          rawOpts.TrustServerCertificate,
+          'Database.Options.TrustServerCertificate',
+          filePath
+        );
       }
-      if (typeof rawOpts.EnableArithAbort === 'boolean') {
-        opts.EnableArithAbort = rawOpts.EnableArithAbort;
+      if (rawOpts.EnableArithAbort !== undefined) {
+        opts.EnableArithAbort = parseBooleanField(
+          rawOpts.EnableArithAbort,
+          'Database.Options.EnableArithAbort',
+          filePath
+        );
       }
-      if (typeof rawOpts.RequestTimeout === 'number') {
-        opts.RequestTimeout = rawOpts.RequestTimeout;
+      if (rawOpts.RequestTimeout !== undefined) {
+        opts.RequestTimeout = parseNonNegativeTimeoutField(
+          rawOpts.RequestTimeout,
+          'Database.Options.RequestTimeout',
+          filePath
+        );
       }
-      if (typeof rawOpts.LockTimeout === 'number') {
-        opts.LockTimeout = rawOpts.LockTimeout;
+      if (rawOpts.LockTimeout !== undefined) {
+        opts.LockTimeout = parseLockTimeoutField(
+          rawOpts.LockTimeout,
+          'Database.Options.LockTimeout',
+          filePath
+        );
       }
-      if (typeof rawOpts.ConnectionTimeout === 'number') {
-        opts.ConnectionTimeout = rawOpts.ConnectionTimeout;
+      if (rawOpts.ConnectionTimeout !== undefined) {
+        opts.ConnectionTimeout = parseNonNegativeTimeoutField(
+          rawOpts.ConnectionTimeout,
+          'Database.Options.ConnectionTimeout',
+          filePath
+        );
       }
-      if (typeof rawOpts.SSL === 'boolean' || isPlainObject(rawOpts.SSL)) {
-        opts.SSL = rawOpts.SSL;
+      if (rawOpts.SSL !== undefined) {
+        if (typeof rawOpts.SSL === 'boolean') {
+          opts.SSL = rawOpts.SSL;
+        } else if (typeof rawOpts.SSL === 'string') {
+          opts.SSL = parseBooleanField(rawOpts.SSL, 'Database.Options.SSL', filePath);
+        } else if (isPlainObject(rawOpts.SSL)) {
+          opts.SSL = rawOpts.SSL;
+        } else {
+          throw new Error(
+            `Invalid Database.Options.SSL in "${filePath}": expected a boolean or SSL options object, got ${formatInvalidValue(rawOpts.SSL)}.`
+          );
+        }
       }
       db.Options = opts;
     }
     config.Database = db;
   }
 
-  if (isPlainObject(normalized.Migrations)) {
+  if (normalized.Migrations !== undefined) {
+    if (!isPlainObject(normalized.Migrations)) {
+      throw new Error(`Invalid Migrations in "${filePath}": expected an object.`);
+    }
     const rawMig = normalized.Migrations;
     const mig: Partial<MigrationConfig> = {};
-    if (Array.isArray(rawMig.Locations) && rawMig.Locations.every((l) => typeof l === 'string')) {
-      mig.Locations = rawMig.Locations;
+    if (rawMig.Locations !== undefined) {
+      if (Array.isArray(rawMig.Locations) && rawMig.Locations.every((l) => typeof l === 'string')) {
+        mig.Locations = rawMig.Locations;
+      } else {
+        throw new Error(
+          `Invalid Migrations.Locations in "${filePath}": expected an array of strings, got ${formatInvalidValue(rawMig.Locations)}.`
+        );
+      }
     }
-    if (typeof rawMig.DefaultSchema === 'string') {
-      mig.DefaultSchema = rawMig.DefaultSchema;
+    if (rawMig.DefaultSchema !== undefined) {
+      mig.DefaultSchema = parseStringField(
+        rawMig.DefaultSchema,
+        'Migrations.DefaultSchema',
+        filePath
+      );
     }
-    if (typeof rawMig.HistoryTable === 'string') {
-      mig.HistoryTable = rawMig.HistoryTable;
+    if (rawMig.HistoryTable !== undefined) {
+      mig.HistoryTable = parseStringField(
+        rawMig.HistoryTable,
+        'Migrations.HistoryTable',
+        filePath
+      );
     }
-    if (typeof rawMig.BaselineVersion === 'string') {
-      mig.BaselineVersion = rawMig.BaselineVersion;
+    if (rawMig.BaselineVersion !== undefined) {
+      if (typeof rawMig.BaselineVersion === 'string') {
+        mig.BaselineVersion = rawMig.BaselineVersion;
+      } else if (typeof rawMig.BaselineVersion === 'number' && Number.isFinite(rawMig.BaselineVersion)) {
+        mig.BaselineVersion = String(rawMig.BaselineVersion);
+      } else {
+        throw new Error(
+          `Invalid Migrations.BaselineVersion in "${filePath}": expected a string or number, got ${formatInvalidValue(rawMig.BaselineVersion)}.`
+        );
+      }
     }
-    if (typeof rawMig.BaselineOnMigrate === 'boolean') {
-      mig.BaselineOnMigrate = rawMig.BaselineOnMigrate;
+    if (rawMig.BaselineOnMigrate !== undefined) {
+      mig.BaselineOnMigrate = parseBooleanField(
+        rawMig.BaselineOnMigrate,
+        'Migrations.BaselineOnMigrate',
+        filePath
+      );
     }
-    if (typeof rawMig.OutOfOrder === 'boolean') {
-      mig.OutOfOrder = rawMig.OutOfOrder;
+    if (rawMig.OutOfOrder !== undefined) {
+      mig.OutOfOrder = parseBooleanField(
+        rawMig.OutOfOrder,
+        'Migrations.OutOfOrder',
+        filePath
+      );
     }
     config.Migrations = mig;
   }
 
-  if (isPlainObject(normalized.Placeholders)) {
+  if (normalized.Placeholders !== undefined) {
+    if (!isPlainObject(normalized.Placeholders)) {
+      throw new Error(`Invalid Placeholders in "${filePath}": expected an object.`);
+    }
     const placeholders: Record<string, string> = {};
     for (const [k, v] of Object.entries(normalized.Placeholders)) {
       if (typeof v === 'string') {
         placeholders[k] = v;
-      } else if (typeof v === 'number' || typeof v === 'boolean') {
+      } else if ((typeof v === 'number' && Number.isFinite(v)) || typeof v === 'boolean') {
         placeholders[k] = String(v);
+      } else {
+        throw new Error(
+          `Invalid Placeholders.${k} in "${filePath}": expected a string, number, or boolean, got ${formatInvalidValue(v)}.`
+        );
       }
     }
     config.Placeholders = placeholders;
   }
 
-  if (normalized.TransactionMode === 'per-run' || normalized.TransactionMode === 'per-migration') {
-    config.TransactionMode = normalized.TransactionMode as TransactionMode;
+  if (normalized.TransactionMode !== undefined) {
+    if (normalized.TransactionMode === 'per-run' || normalized.TransactionMode === 'per-migration') {
+      config.TransactionMode = normalized.TransactionMode as TransactionMode;
+    } else {
+      throw new Error(
+        `Invalid TransactionMode in "${filePath}": expected "per-run" or "per-migration", got ${formatInvalidValue(normalized.TransactionMode)}.`
+      );
+    }
   }
-  if (typeof normalized.DryRun === 'boolean') {
-    config.DryRun = normalized.DryRun;
+  if (normalized.DryRun !== undefined) {
+    config.DryRun = parseBooleanField(normalized.DryRun, 'DryRun', filePath);
   }
-  if (typeof normalized.Verbose === 'boolean') {
-    config.Verbose = normalized.Verbose;
+  if (normalized.Verbose !== undefined) {
+    config.Verbose = parseBooleanField(normalized.Verbose, 'Verbose', filePath);
   }
 
   return config;
+}
+
+function parseStringField(value: unknown, fieldPath: string, filePath: string): string {
+  if (typeof value === 'string') {
+    return value;
+  }
+  throw new Error(
+    `Invalid ${fieldPath} in "${filePath}": expected a string, got ${formatInvalidValue(value)}.`
+  );
+}
+
+function parseBooleanField(value: unknown, fieldPath: string, filePath: string): boolean {
+  if (typeof value === 'boolean') {
+    return value;
+  }
+  if (typeof value === 'string') {
+    const lower = value.trim().toLowerCase();
+    if (lower === 'true') {
+      return true;
+    }
+    if (lower === 'false') {
+      return false;
+    }
+  }
+  throw new Error(
+    `Invalid ${fieldPath} in "${filePath}": expected a boolean ("true" or "false"), got ${formatInvalidValue(value)}.`
+  );
+}
+
+function parsePortField(value: unknown, fieldPath: string, filePath: string): number {
+  if (typeof value === 'number') {
+    if (Number.isInteger(value) && value >= 1 && value <= 65535) {
+      return value;
+    }
+  } else if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (/^\d+$/.test(trimmed)) {
+      const parsed = Number(trimmed);
+      if (Number.isInteger(parsed) && parsed >= 1 && parsed <= 65535) {
+        return parsed;
+      }
+    }
+  }
+  throw new Error(
+    `Invalid ${fieldPath} in "${filePath}": expected an integer port between 1 and 65535, got ${formatInvalidValue(value)}.`
+  );
+}
+
+function parseNonNegativeTimeoutField(value: unknown, fieldPath: string, filePath: string): number {
+  if (typeof value === 'number') {
+    if (Number.isFinite(value) && value >= 0) {
+      return value;
+    }
+  } else if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (/^\d+(\.\d+)?$/.test(trimmed)) {
+      const parsed = Number(trimmed);
+      if (Number.isFinite(parsed) && parsed >= 0) {
+        return parsed;
+      }
+    }
+  }
+  throw new Error(
+    `Invalid ${fieldPath} in "${filePath}": expected a non-negative number of milliseconds, got ${formatInvalidValue(value)}.`
+  );
+}
+
+function parseLockTimeoutField(value: unknown, fieldPath: string, filePath: string): number {
+  if (typeof value === 'number') {
+    if (Number.isFinite(value)) {
+      return value;
+    }
+  } else if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (/^-?\d+(\.\d+)?$/.test(trimmed)) {
+      const parsed = Number(trimmed);
+      if (Number.isFinite(parsed)) {
+        return parsed;
+      }
+    }
+  }
+  throw new Error(
+    `Invalid ${fieldPath} in "${filePath}": expected an integer number of milliseconds, got ${formatInvalidValue(value)}.`
+  );
+}
+
+function describeValueType(value: unknown): string {
+  if (value === null) {
+    return 'null';
+  }
+  if (Array.isArray(value)) {
+    return 'array';
+  }
+  return typeof value;
+}
+
+function formatInvalidValue(value: unknown): string {
+  if (typeof value === 'number' || typeof value === 'bigint' || typeof value === 'boolean') {
+    return String(value);
+  }
+  if (typeof value === 'string') {
+    return JSON.stringify(value);
+  }
+  return describeValueType(value);
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {

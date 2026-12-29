@@ -164,6 +164,52 @@ describe('TranslateFlywayToml', () => {
       });
       expect(result.Placeholders).not.toHaveProperty('flyway:defaultSchema');
     });
+
+    it('applies JDBC 10.2+ TLS defaults (Encrypt=true, TrustServerCertificate=false) when omitted from URL', () => {
+      const result = TranslateFlywayToml({
+        environments: {
+          default: {
+            url: 'jdbc:sqlserver://prod.internal;databaseName=app',
+            user: 'sa',
+            password: 'secret',
+          },
+        },
+      });
+
+      expect(result.Database?.Options?.Encrypt).toBe(true);
+      expect(result.Database?.Options?.TrustServerCertificate).toBe(false);
+    });
+
+    it('honours explicit encrypt=false and trustServerCertificate=true over JDBC defaults', () => {
+      const result = TranslateFlywayToml({
+        environments: {
+          default: {
+            url: 'jdbc:sqlserver://localhost;databaseName=app;encrypt=false;trustServerCertificate=true',
+          },
+        },
+      });
+
+      expect(result.Database?.Options?.Encrypt).toBe(false);
+      expect(result.Database?.Options?.TrustServerCertificate).toBe(true);
+    });
+
+    it('forwards named-instance-plus-port warning and strips instance from Database.Server', () => {
+      const warnings: string[] = [];
+      const result = TranslateFlywayToml(
+        {
+          environments: {
+            default: {
+              url: 'jdbc:sqlserver://sql.internal\\INST1:14330;databaseName=app',
+            },
+          },
+        },
+        { onWarning: (msg) => warnings.push(msg) }
+      );
+
+      expect(result.Database?.Server).toBe('sql.internal');
+      expect(result.Database?.Port).toBe(14330);
+      expect(warnings.some((w) => w.includes('INST1') && w.includes('14330'))).toBe(true);
+    });
   });
 
   describe('locations prefix handling', () => {

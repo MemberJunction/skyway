@@ -138,9 +138,9 @@ Skyway automatically discovers configuration files in the working directory in t
 
 Format detection is strictly by filename (`flyway.toml` uses the Flyway translator; `skyway.toml` uses the native Skyway schema). A `.env` file in the working directory is loaded automatically if present.
 
-#### Environment Variable Interpolation (`${ENV_VAR}`)
+#### Environment Variable Interpolation (`${ENV_VAR}` / `${env.ENV_VAR}`)
 
-String values in **all** config formats (JSON, JS/CJS, and TOML) support `${ENV_VAR}` interpolation against `process.env` (including variables loaded from `.env`). Interpolation applies only to string values (never to keys, numbers, or booleans). Referencing an undefined environment variable fails fast with an error naming the missing variable.
+String values in **all** config formats (JSON, JS/CJS, and TOML) support `${ENV_VAR}` interpolation against `process.env` (including variables loaded from `.env`). In `flyway.toml`, Flyway's native `${env.ENV_VAR}` resolver syntax is also accepted alongside `${ENV_VAR}`. Interpolation applies only to string values (never to keys, numbers, or booleans); unambiguous interpolated strings for typed Skyway fields (such as `Port = "${MYPORT}"`, numeric timeouts, and `"true"`/`"false"` booleans) are coerced to their target types, while invalid values fail fast naming the key and file. Referencing an undefined environment variable fails fast with an error naming the missing variable.
 
 #### Native Skyway Config (`skyway.json` / `skyway.toml`)
 
@@ -221,6 +221,8 @@ myKey = "value"
 Key translation details:
 
 - **`[flyway].environment`** selects the active `[environments.<name>]` block (defaults to `default`). Pointing to a missing environment fails fast and lists available environments.
+- **Environment variable syntax**: both `${VAR}` and Flyway's `${env.VAR}` resolver syntax are supported in `flyway.toml` (inactive `[environments.<other>]` blocks are left uninterpolated).
+- **TLS defaults**: when `encrypt` or `trustServerCertificate` is omitted from a `flyway.toml` JDBC URL, Skyway applies Microsoft SQL Server JDBC Driver 10.2+ defaults (`Encrypt = true`, `TrustServerCertificate = false`) so migrating Flyway projects do not silently lose encryption or certificate validation. Pass `encrypt=false` or `trustServerCertificate=true` in the URL (or `--trust-server-certificate` on the CLI) to override.
 - **`[flyway].locations`** transparently strips the `filesystem:` prefix and passes plain paths through verbatim.
 - **`[flyway.placeholders]`** keys are imported verbatim without adding a `flyway:` prefix, alongside built-in `${flyway:*}` placeholders.
 - Unrecognised keys under `[flyway]` (such as `mixed` or `cleanDisabled`) and unrecognised JDBC URL properties (such as `packetSize`) log a warning and are ignored rather than breaking drop-in usage.
@@ -233,10 +235,10 @@ Property names are matched case-insensitively and URL-encoded values are decoded
 |---|---|---|
 | `jdbc:sqlserver://HOST` | `Database.Server` | Required prefix; non-`jdbc:sqlserver://` URLs error |
 | `:PORT` | `Database.Port` | Optional; defaults to `1433` |
-| `\INSTANCE` (named instance) | Appended to `Database.Server` | `tedious` accepts `host\instance` |
+| `\INSTANCE` (named instance) | Appended to `Database.Server` | `tedious` accepts `host\instance` when no explicit `:PORT` is given; if both `\INSTANCE` and `:PORT` are present (`host\instance:port`), the explicit port takes precedence and the instance name is ignored with a warning (matching Microsoft's SQL Server JDBC driver) |
 | `;databaseName=X` | `Database.Database` | |
-| `;encrypt=true\|false` | `Database.Options.Encrypt` | |
-| `;trustServerCertificate=true\|false` | `Database.Options.TrustServerCertificate` | |
+| `;encrypt=true\|false` | `Database.Options.Encrypt` | Optional; defaults to `true` in `flyway.toml` (matching Microsoft JDBC Driver 10.2+) |
+| `;trustServerCertificate=true\|false` | `Database.Options.TrustServerCertificate` | Optional; defaults to `false` in `flyway.toml` (matching Microsoft JDBC Driver 10.2+) |
 | `;loginTimeout=N` | `Database.Options.ConnectionTimeout` | Converted from seconds to milliseconds (`N × 1000`) |
 | `;applicationName=X` | `Database.Options.AppName` | Parsed by JDBC parser (when supported by config type) |
 | `;integratedSecurity=true` | **Hard error** | Windows integrated auth is not supported (see below) |
@@ -251,6 +253,7 @@ The following Flyway features are intentionally out of scope and fail fast (or a
 - **Windows integrated authentication (`integratedSecurity=true`)** — fails at config-load time; use SQL Server login credentials (`user` / `password`) in `[environments.<name>]`.
 - **`classpath:` location prefixes** (and non-`filesystem:` URI schemes) — JVM-only; fails at config-load time with instructions to convert to `filesystem:`.
 - **Non–SQL-Server JDBC URLs** (`jdbc:postgresql://`, `jdbc:mysql://`, etc.) — `flyway.toml` JDBC translation currently supports `jdbc:sqlserver://` only.
+- **Non-environment Flyway property resolvers** (such as `${vault...}`, `${awsSecretsManager...}`, `${gcpSecretManager...}`) — only `${VAR}` and `${env.VAR}` environment variable interpolation are supported.
 
 ### Lock Timeout
 
