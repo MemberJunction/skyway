@@ -85,7 +85,9 @@ export function ParseJdbcSqlServerUrl(url: string): ParsedJdbcSqlServerUrl {
   }
 
   const remainder = trimmed.slice(JDBC_SQLSERVER_PREFIX.length);
-  const [rawAuthority, ...propertySegments] = remainder.split(';');
+  const firstSemiIdx = remainder.indexOf(';');
+  const rawAuthority = firstSemiIdx === -1 ? remainder : remainder.slice(0, firstSemiIdx);
+  const rawProperties = firstSemiIdx === -1 ? '' : remainder.slice(firstSemiIdx + 1);
   const { server, port, safeAuthority, warning: authorityWarning } = parseAuthority(rawAuthority);
   // Error messages reference only the sanitized authority so embedded or interpolated
   // credentials in JDBC URL properties can never leak into logs.
@@ -99,36 +101,8 @@ export function ParseJdbcSqlServerUrl(url: string): ParsedJdbcSqlServerUrl {
     warnings.push(authorityWarning);
   }
 
-  for (const rawSegment of propertySegments) {
-    const segment = rawSegment.trim();
-    if (segment === '') {
-      continue;
-    }
-
-    const eqIdx = segment.indexOf('=');
-    if (eqIdx === -1) {
-      throw new Error(
-        `Invalid SQL Server JDBC URL "${urlContext}": malformed property segment (expected key=value).`
-      );
-    }
-
-    const rawKey = segment.slice(0, eqIdx).trim();
-    if (rawKey === '') {
-      throw new Error(
-        `Invalid SQL Server JDBC URL "${urlContext}": malformed property segment (missing property name before "=").`
-      );
-    }
-
-    const rawValue = segment.slice(eqIdx + 1).trim();
-    let value: string;
-    try {
-      value = decodeURIComponent(rawValue);
-    } catch {
-      throw new Error(
-        `Invalid SQL Server JDBC URL "${urlContext}": malformed URL-encoded value for property "${rawKey}".`
-      );
-    }
-
+  const parsedProperties = parseJdbcProperties(rawProperties, urlContext);
+  for (const { rawKey, value } of parsedProperties) {
     const key = rawKey.toLowerCase();
     switch (key) {
       case 'databasename':
@@ -190,9 +164,141 @@ export function ParseJdbcSqlServerUrl(url: string): ParsedJdbcSqlServerUrl {
   return result;
 }
 
+interface ParsedJdbcProperty {
+  rawKey: string;
+  value: string;
+}
+
+/**
+ * Splits and parses semicolon-separated SQL Server JDBC properties, honouring
+ * Microsoft JDBC Driver brace-escaped values (`key={val;with;semicolons}` and
+ * `}}` for literal `}` inside braces) as well as URL-decoded unbraced values.
+ */
+function parseJdbcProperties(rawProperties: string, urlContext: string): ParsedJdbcProperty[] {
+  const properties: ParsedJdbcProperty[] = [];
+  const len = rawProperties.length;
+  let i = 0;
+
+  while (i < len) {
+    // Skip empty segments and whitespace between properties
+    while (i < len && (rawProperties[i] === ';' || /\s/.test(rawProperties[i]))) {
+      i++;
+    }
+    if (i >= len) {
+      break;
+    }
+
+    // Parse property name up to '=' or ';'
+    const keyStart = i;
+    while (i < len && rawProperties[i] !== '=' && rawProperties[i] !== ';') {
+      i++;
+    }
+    if (i >= len || rawProperties[i] === ';') {
+      throw new Error(
+        `Invalid SQL Server JDBC URL "${urlContext}": malformed property segment (expected key=value).`
+      );
+    }
+
+    const rawKey = rawProperties.slice(keyStart, i).trim();
+    if (rawKey === '') {
+      throw new Error(
+        `Invalid SQL Server JDBC URL "${urlContext}": malformed property segment (missing property name before "=").`
+      );
+    }
+
+    // Consume '='
+    i++;
+
+    // Peek past leading whitespace to detect Microsoft JDBC brace-escaped values `{...}`
+    let valueStart = i;
+    while (valueStart < len && rawProperties[valueStart] !== ';' && /\s/.test(rawProperties[valueStart])) {
+      valueStart++;
+    }
+
+    if (valueStart < len && rawProperties[valueStart] === '{') {
+      // Brace-escaped literal value (Microsoft JDBC Driver syntax: `{...}`, `}}` -> `}`)
+      i = valueStart + 1;
+      let value = '';
+      let closed = false;
+
+      while (i < len) {
+        const ch = rawProperties[i];
+        if (ch === '}') {
+          if (i + 1 < len && rawProperties[i + 1] === '}') {
+            value += '}';
+            i += 2;
+            continue;
+          }
+          closed = true;
+          i++;
+          break;
+        }
+        value += ch;
+        i++;
+      }
+
+      if (!closed) {
+        throw new Error(
+          `Invalid SQL Server JDBC URL "${urlContext}": unclosed "{" in brace-escaped value for property "${rawKey}".`
+        );
+      }
+
+      // After closing '}', only optional whitespace may appear before ';' or end of string
+      while (i < len && rawProperties[i] !== ';' && /\s/.test(rawProperties[i])) {
+        i++;
+      }
+      if (i < len && rawProperties[i] !== ';') {
+        throw new Error(
+          `Invalid SQL Server JDBC URL "${urlContext}": unexpected characters after closing "}" in brace-escaped value for property "${rawKey}".`
+        );
+      }
+      if (i < len && rawProperties[i] === ';') {
+        i++;
+      }
+
+      properties.push({ rawKey, value });
+      continue;
+    }
+
+    // Unbraced property value: read up to next ';' or end of string
+    const rawValueStart = i;
+    while (i < len && rawProperties[i] !== ';') {
+      i++;
+    }
+    const rawValue = rawProperties.slice(rawValueStart, i).trim();
+    if (i < len && rawProperties[i] === ';') {
+      i++;
+    }
+
+    let value: string;
+    try {
+      value = decodeURIComponent(rawValue);
+    } catch {
+      throw new Error(
+        `Invalid SQL Server JDBC URL "${urlContext}": malformed URL-encoded value for property "${rawKey}".`
+      );
+    }
+
+    properties.push({ rawKey, value });
+  }
+
+  return properties;
+}
+
 function sanitizeAuthorityForError(authority: string): string {
-  // Redact user:password@ if someone accidentally passed userinfo in the authority.
-  return authority.replace(/^([^:@]+):([^@]*)@/, '$1:[REDACTED]@');
+  // Redact embedded userinfo credentials (user:password@host, :password@host,
+  // token@host, or passwords containing '@' or ':').
+  const lastAt = authority.lastIndexOf('@');
+  if (lastAt === -1) {
+    return authority;
+  }
+  const userinfo = authority.slice(0, lastAt);
+  const hostPart = authority.slice(lastAt + 1);
+  const colonIdx = userinfo.indexOf(':');
+  if (colonIdx !== -1) {
+    return `${userinfo.slice(0, colonIdx)}:[REDACTED]@${hostPart}`;
+  }
+  return `[REDACTED]@${hostPart}`;
 }
 
 function parseAuthority(rawAuthority: string): {
@@ -205,6 +311,11 @@ function parseAuthority(rawAuthority: string): {
   const safeAuthority = sanitizeAuthorityForError(authority);
   if (authority === '') {
     throw new Error('Invalid SQL Server JDBC URL: missing server host.');
+  }
+  if (authority.includes('@')) {
+    throw new Error(
+      `Invalid SQL Server JDBC URL (authority "${safeAuthority}"): embedded credentials ("user:password@host") are not supported in SQL Server JDBC URLs — specify \`user\` and \`password\` in the \`[environments.<name>]\` block instead.`
+    );
   }
   if (/[\/\s]/.test(authority)) {
     throw new Error(

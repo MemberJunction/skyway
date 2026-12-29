@@ -746,6 +746,142 @@ Locations = "./db/migrations"
       );
       expect(() => LoadConfig({}, tmpDir)).toThrow(/TransactionMode.*skyway\.json|skyway\.json.*TransactionMode/i);
     });
+
+    it('rejects unrecognised dialects consistently across --dialect CLI flag and SKYWAY_DIALECT env var', () => {
+      writeFile(
+        'skyway.json',
+        JSON.stringify({
+          Database: { Server: 'localhost', Database: 'app', User: 'sa', Password: 'pw' },
+        })
+      );
+
+      expect(() => LoadConfig({ Dialect: 'mssql' }, tmpDir)).toThrow(/mssql/i);
+
+      setEnv('SKYWAY_DIALECT', 'mssql');
+      expect(() => LoadConfig({}, tmpDir)).toThrow(/mssql/i);
+
+      // Empty SKYWAY_DIALECT falls through to config/default
+      setEnv('SKYWAY_DIALECT', '');
+      const fallbackCfg = LoadConfig({}, tmpDir);
+      expect(fallbackCfg.Database?.Dialect).toBe('sqlserver');
+
+      setEnv('SKYWAY_DIALECT', 'postgresql');
+      const pgCfg = LoadConfig({}, tmpDir);
+      expect(pgCfg.Database?.Dialect).toBe('postgresql');
+      expect(pgCfg.Database?.Port).toBe(5432);
+    });
+
+    it('treats null fields in skyway.json as unset so env vars, CLI flags, and defaults apply', () => {
+      setEnv('SKYWAY_PASSWORD', 'env-password-rescue');
+      writeFile(
+        'skyway.json',
+        JSON.stringify({
+          Database: {
+            Dialect: null,
+            Server: null,
+            Port: null,
+            Database: 'app_db',
+            User: 'sa',
+            Password: null,
+            Options: null,
+          },
+          Migrations: {
+            Locations: null,
+            DefaultSchema: null,
+            HistoryTable: null,
+            BaselineVersion: null,
+            BaselineOnMigrate: null,
+            OutOfOrder: null,
+          },
+          Placeholders: null,
+          TransactionMode: null,
+          DryRun: null,
+          Verbose: null,
+        })
+      );
+
+      const cfg = LoadConfig({}, tmpDir);
+      expect(cfg.Database?.Dialect).toBe('sqlserver');
+      expect(cfg.Database?.Server).toBe('localhost');
+      expect(cfg.Database?.Port).toBe(1433);
+      expect(cfg.Database?.Database).toBe('app_db');
+      expect(cfg.Database?.User).toBe('sa');
+      expect(cfg.Database?.Password).toBe('env-password-rescue');
+      expect(cfg.Database?.Options?.TrustServerCertificate).toBe(true);
+      expect(cfg.Database?.Options?.Encrypt).toBe(false);
+      expect(cfg.Database?.Options?.RequestTimeout).toBe(300_000);
+      expect(cfg.Migrations.Locations).toEqual(['./migrations']);
+      expect(cfg.Migrations.DefaultSchema).toBe('dbo');
+      expect(cfg.Migrations.HistoryTable).toBe('flyway_schema_history');
+      expect(cfg.Migrations.BaselineVersion).toBe('1');
+      expect(cfg.Migrations.BaselineOnMigrate).toBe(false);
+      expect(cfg.Migrations.OutOfOrder).toBe(false);
+      expect(cfg.Placeholders).toEqual({});
+      expect(cfg.TransactionMode).toBe('per-run');
+      expect(cfg.DryRun).toBe(false);
+      expect(cfg.Verbose).toBe(false);
+    });
+
+    it('treats null top-level sections and nested option/placeholder nulls in JSON/JS configs as absent', () => {
+      setEnv('SKYWAY_DATABASE', 'env_db');
+      setEnv('SKYWAY_USER', 'env_user');
+      setEnv('SKYWAY_PASSWORD', 'env_pw');
+      writeFile(
+        'skyway.config.cjs',
+        `module.exports = {
+          Database: {
+            Server: 'db.local',
+            Port: null,
+            Database: null,
+            User: null,
+            Password: null,
+            Options: {
+              Encrypt: null,
+              TrustServerCertificate: null,
+              EnableArithAbort: null,
+              RequestTimeout: null,
+              LockTimeout: null,
+              ConnectionTimeout: null,
+              SSL: null,
+            },
+          },
+          Migrations: null,
+          Placeholders: {
+            kept: 'yes',
+            skippedNull: null,
+            skippedUndefined: undefined,
+          },
+        };`
+      );
+
+      const cfg = LoadConfig({}, tmpDir);
+      expect(cfg.Database?.Server).toBe('db.local');
+      expect(cfg.Database?.Port).toBe(1433);
+      expect(cfg.Database?.Database).toBe('env_db');
+      expect(cfg.Database?.User).toBe('env_user');
+      expect(cfg.Database?.Password).toBe('env_pw');
+      expect(cfg.Database?.Options?.Encrypt).toBe(false);
+      expect(cfg.Database?.Options?.TrustServerCertificate).toBe(true);
+      expect(cfg.Migrations.Locations).toEqual(['./migrations']);
+      expect(cfg.Migrations.DefaultSchema).toBe('dbo');
+      expect(cfg.Placeholders).toEqual({ kept: 'yes' });
+    });
+
+    it('reports missing password (not invalid type) when Database.Password is null and no env/CLI password is set', () => {
+      writeFile(
+        'skyway.json',
+        JSON.stringify({
+          Database: {
+            Server: 'localhost',
+            Database: 'app_db',
+            User: 'sa',
+            Password: null,
+          },
+        })
+      );
+
+      expect(() => LoadConfig({}, tmpDir)).toThrow(/Database password is required/i);
+    });
   });
 
   describe('end-to-end flyway.toml fixture execution (in-memory provider)', () => {

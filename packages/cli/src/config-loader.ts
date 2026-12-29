@@ -122,10 +122,15 @@ export function LoadConfig(cliOptions: CLIOptions, cwd: string = process.cwd()):
 
   // Resolve dialect first — it affects defaults for port and schema
   const dialectStr = cliOptions.Dialect
-    ?? process.env.SKYWAY_DIALECT
+    ?? (process.env.SKYWAY_DIALECT || undefined)
     ?? fileConfig?.Database?.Dialect
     ?? 'sqlserver';
-  const dialect: DatabaseDialect = dialectStr === 'postgresql' ? 'postgresql' : 'sqlserver';
+  if (dialectStr !== 'sqlserver' && dialectStr !== 'postgresql') {
+    throw new Error(
+      `Invalid database dialect ${JSON.stringify(dialectStr)}: expected "sqlserver" or "postgresql".`
+    );
+  }
+  const dialect: DatabaseDialect = dialectStr;
   const defaultPort = dialect === 'postgresql' ? 5432 : 1433;
   const defaultSchema = dialect === 'postgresql' ? 'public' : 'dbo';
 
@@ -507,13 +512,13 @@ function toPartialSkywayConfig(normalized: unknown, filePath: string): PartialSk
 
   const config: PartialSkywayConfig = {};
 
-  if (normalized.Database !== undefined) {
+  if (normalized.Database != null) {
     if (!isPlainObject(normalized.Database)) {
       throw new Error(`Invalid Database in "${filePath}": expected an object.`);
     }
     const rawDb = normalized.Database;
     const db: Partial<DatabaseConfig> = {};
-    if (rawDb.Dialect !== undefined) {
+    if (rawDb.Dialect != null) {
       if (rawDb.Dialect === 'sqlserver' || rawDb.Dialect === 'postgresql') {
         db.Dialect = rawDb.Dialect;
       } else {
@@ -522,19 +527,19 @@ function toPartialSkywayConfig(normalized: unknown, filePath: string): PartialSk
         );
       }
     }
-    if (rawDb.Server !== undefined) {
+    if (rawDb.Server != null) {
       db.Server = parseStringField(rawDb.Server, 'Database.Server', filePath);
     }
-    if (rawDb.Port !== undefined) {
+    if (rawDb.Port != null) {
       db.Port = parsePortField(rawDb.Port, 'Database.Port', filePath);
     }
-    if (rawDb.Database !== undefined) {
+    if (rawDb.Database != null) {
       db.Database = parseStringField(rawDb.Database, 'Database.Database', filePath);
     }
-    if (rawDb.User !== undefined) {
+    if (rawDb.User != null) {
       db.User = parseStringField(rawDb.User, 'Database.User', filePath);
     }
-    if (rawDb.Password !== undefined) {
+    if (rawDb.Password != null) {
       if (typeof rawDb.Password !== 'string') {
         throw new Error(
           `Invalid Database.Password in "${filePath}": expected a string, got ${describeValueType(rawDb.Password)}.`
@@ -542,51 +547,51 @@ function toPartialSkywayConfig(normalized: unknown, filePath: string): PartialSk
       }
       db.Password = rawDb.Password;
     }
-    if (rawDb.Options !== undefined) {
+    if (rawDb.Options != null) {
       if (!isPlainObject(rawDb.Options)) {
         throw new Error(`Invalid Database.Options in "${filePath}": expected an object.`);
       }
       const rawOpts = rawDb.Options;
       const opts: DatabaseConnectionOptions = {};
-      if (rawOpts.Encrypt !== undefined) {
+      if (rawOpts.Encrypt != null) {
         opts.Encrypt = parseBooleanField(rawOpts.Encrypt, 'Database.Options.Encrypt', filePath);
       }
-      if (rawOpts.TrustServerCertificate !== undefined) {
+      if (rawOpts.TrustServerCertificate != null) {
         opts.TrustServerCertificate = parseBooleanField(
           rawOpts.TrustServerCertificate,
           'Database.Options.TrustServerCertificate',
           filePath
         );
       }
-      if (rawOpts.EnableArithAbort !== undefined) {
+      if (rawOpts.EnableArithAbort != null) {
         opts.EnableArithAbort = parseBooleanField(
           rawOpts.EnableArithAbort,
           'Database.Options.EnableArithAbort',
           filePath
         );
       }
-      if (rawOpts.RequestTimeout !== undefined) {
+      if (rawOpts.RequestTimeout != null) {
         opts.RequestTimeout = parseNonNegativeTimeoutField(
           rawOpts.RequestTimeout,
           'Database.Options.RequestTimeout',
           filePath
         );
       }
-      if (rawOpts.LockTimeout !== undefined) {
+      if (rawOpts.LockTimeout != null) {
         opts.LockTimeout = parseLockTimeoutField(
           rawOpts.LockTimeout,
           'Database.Options.LockTimeout',
           filePath
         );
       }
-      if (rawOpts.ConnectionTimeout !== undefined) {
+      if (rawOpts.ConnectionTimeout != null) {
         opts.ConnectionTimeout = parseNonNegativeTimeoutField(
           rawOpts.ConnectionTimeout,
           'Database.Options.ConnectionTimeout',
           filePath
         );
       }
-      if (rawOpts.SSL !== undefined) {
+      if (rawOpts.SSL != null) {
         if (typeof rawOpts.SSL === 'boolean') {
           opts.SSL = rawOpts.SSL;
         } else if (typeof rawOpts.SSL === 'string') {
@@ -604,13 +609,13 @@ function toPartialSkywayConfig(normalized: unknown, filePath: string): PartialSk
     config.Database = db;
   }
 
-  if (normalized.Migrations !== undefined) {
+  if (normalized.Migrations != null) {
     if (!isPlainObject(normalized.Migrations)) {
       throw new Error(`Invalid Migrations in "${filePath}": expected an object.`);
     }
     const rawMig = normalized.Migrations;
     const mig: Partial<MigrationConfig> = {};
-    if (rawMig.Locations !== undefined) {
+    if (rawMig.Locations != null) {
       if (Array.isArray(rawMig.Locations) && rawMig.Locations.every((l) => typeof l === 'string')) {
         mig.Locations = rawMig.Locations;
       } else {
@@ -619,21 +624,21 @@ function toPartialSkywayConfig(normalized: unknown, filePath: string): PartialSk
         );
       }
     }
-    if (rawMig.DefaultSchema !== undefined) {
+    if (rawMig.DefaultSchema != null) {
       mig.DefaultSchema = parseStringField(
         rawMig.DefaultSchema,
         'Migrations.DefaultSchema',
         filePath
       );
     }
-    if (rawMig.HistoryTable !== undefined) {
+    if (rawMig.HistoryTable != null) {
       mig.HistoryTable = parseStringField(
         rawMig.HistoryTable,
         'Migrations.HistoryTable',
         filePath
       );
     }
-    if (rawMig.BaselineVersion !== undefined) {
+    if (rawMig.BaselineVersion != null) {
       if (typeof rawMig.BaselineVersion === 'string') {
         mig.BaselineVersion = rawMig.BaselineVersion;
       } else if (typeof rawMig.BaselineVersion === 'number' && Number.isFinite(rawMig.BaselineVersion)) {
@@ -644,14 +649,14 @@ function toPartialSkywayConfig(normalized: unknown, filePath: string): PartialSk
         );
       }
     }
-    if (rawMig.BaselineOnMigrate !== undefined) {
+    if (rawMig.BaselineOnMigrate != null) {
       mig.BaselineOnMigrate = parseBooleanField(
         rawMig.BaselineOnMigrate,
         'Migrations.BaselineOnMigrate',
         filePath
       );
     }
-    if (rawMig.OutOfOrder !== undefined) {
+    if (rawMig.OutOfOrder != null) {
       mig.OutOfOrder = parseBooleanField(
         rawMig.OutOfOrder,
         'Migrations.OutOfOrder',
@@ -661,12 +666,15 @@ function toPartialSkywayConfig(normalized: unknown, filePath: string): PartialSk
     config.Migrations = mig;
   }
 
-  if (normalized.Placeholders !== undefined) {
+  if (normalized.Placeholders != null) {
     if (!isPlainObject(normalized.Placeholders)) {
       throw new Error(`Invalid Placeholders in "${filePath}": expected an object.`);
     }
     const placeholders: Record<string, string> = {};
     for (const [k, v] of Object.entries(normalized.Placeholders)) {
+      if (v == null) {
+        continue;
+      }
       if (typeof v === 'string') {
         placeholders[k] = v;
       } else if ((typeof v === 'number' && Number.isFinite(v)) || typeof v === 'boolean') {
@@ -680,7 +688,7 @@ function toPartialSkywayConfig(normalized: unknown, filePath: string): PartialSk
     config.Placeholders = placeholders;
   }
 
-  if (normalized.TransactionMode !== undefined) {
+  if (normalized.TransactionMode != null) {
     if (normalized.TransactionMode === 'per-run' || normalized.TransactionMode === 'per-migration') {
       config.TransactionMode = normalized.TransactionMode as TransactionMode;
     } else {
@@ -689,10 +697,10 @@ function toPartialSkywayConfig(normalized: unknown, filePath: string): PartialSk
       );
     }
   }
-  if (normalized.DryRun !== undefined) {
+  if (normalized.DryRun != null) {
     config.DryRun = parseBooleanField(normalized.DryRun, 'DryRun', filePath);
   }
-  if (normalized.Verbose !== undefined) {
+  if (normalized.Verbose != null) {
     config.Verbose = parseBooleanField(normalized.Verbose, 'Verbose', filePath);
   }
 

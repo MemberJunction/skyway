@@ -142,6 +142,46 @@ describe('ParseJdbcSqlServerUrl', () => {
       expect(result.Warnings[0]).toContain('packetSize');
       expect(result.Warnings[1]).toContain('multiSubnetFailover');
     });
+
+    it('unwraps brace-escaped property values containing spaces and semicolons', () => {
+      const spaced = ParseJdbcSqlServerUrl('jdbc:sqlserver://h;databaseName={my db}');
+      expect(spaced.Database).toBe('my db');
+      expect(spaced.Warnings).toEqual([]);
+
+      const withSemi = ParseJdbcSqlServerUrl(
+        'jdbc:sqlserver://h;databaseName=d;password={a;b}'
+      );
+      expect(withSemi.Database).toBe('d');
+      expect(withSemi.Warnings).toEqual(['Ignoring unrecognised JDBC URL property "password"']);
+      expect(withSemi.Warnings[0]).not.toContain('a;b');
+
+      const mixed = ParseJdbcSqlServerUrl(
+        'jdbc:sqlserver://h;password={a;b};databaseName={my;db};encrypt={true};loginTimeout={30}'
+      );
+      expect(mixed.Database).toBe('my;db');
+      expect(mixed.Options).toEqual({
+        Encrypt: true,
+        ConnectionTimeout: 30000,
+      });
+      expect(mixed.Warnings).toEqual(['Ignoring unrecognised JDBC URL property "password"']);
+    });
+
+    it('unescapes doubled closing braces (}}) and preserves inner { and whitespace inside braced values', () => {
+      const result = ParseJdbcSqlServerUrl(
+        'jdbc:sqlserver://h;password={pass";{}}word};databaseName={ my {db}} name };applicationName={App; {v1}}}'
+      );
+      expect(result.Database).toBe(' my {db} name ');
+      expect(result.Options?.AppName).toBe('App; {v1}');
+      expect(result.Warnings).toEqual(['Ignoring unrecognised JDBC URL property "password"']);
+    });
+
+    it('treats braced values literally without failing on percent signs', () => {
+      const result = ParseJdbcSqlServerUrl(
+        'jdbc:sqlserver://h;password={100%valid%ZZ;ok};databaseName=d'
+      );
+      expect(result.Database).toBe('d');
+      expect(result.Warnings).toEqual(['Ignoring unrecognised JDBC URL property "password"']);
+    });
   });
 
   describe('error handling', () => {
@@ -153,9 +193,12 @@ describe('ParseJdbcSqlServerUrl', () => {
       );
     });
 
-    it('hard-errors on integratedSecurity=TRUE case-insensitively', () => {
+    it('hard-errors on integratedSecurity=TRUE case-insensitively and when brace-escaped', () => {
       expect(() =>
         ParseJdbcSqlServerUrl('jdbc:sqlserver://h;databaseName=a;INTEGRATEDSECURITY=TRUE')
+      ).toThrow(/Windows integrated authentication/);
+      expect(() =>
+        ParseJdbcSqlServerUrl('jdbc:sqlserver://h;databaseName=a;integratedSecurity={true}')
       ).toThrow(/Windows integrated authentication/);
     });
 
@@ -195,8 +238,17 @@ describe('ParseJdbcSqlServerUrl', () => {
       'jdbc:sqlserver://h;loginTimeout=-5',
       'jdbc:sqlserver://h;loginTimeout=abc',
       'jdbc:sqlserver://h;databaseName=%E0%A4%A',
+      'jdbc:sqlserver://h;databaseName={}',
+      'jdbc:sqlserver://h;databaseName={unclosed',
+      'jdbc:sqlserver://h;databaseName={my db}extra',
     ])('hard-errors on malformed property: %s', (url) => {
       expect(() => ParseJdbcSqlServerUrl(url)).toThrow();
+    });
+
+    it('rejects embedded userinfo in authority pointing to environment user/password', () => {
+      expect(() =>
+        ParseJdbcSqlServerUrl('jdbc:sqlserver://sa:SUPER_SECRET_PW@dbhost;databaseName=d')
+      ).toThrow(/user.*password.*environments/i);
     });
 
     it.each([
@@ -207,6 +259,14 @@ describe('ParseJdbcSqlServerUrl', () => {
       'jdbc:sqlserver://h;password=SUPER_SECRET_PW%ZZ',
       'jdbc:sqlserver://h;databaseName=a;password=SUPER_SECRET_PW;loginTimeout=bad',
       'jdbc:sqlserver://sa:SUPER_SECRET_PW@h:1433;databaseName=a',
+      'jdbc:sqlserver://sa:SUPER_SECRET_PW@dbhost;databaseName=d',
+      'jdbc:sqlserver://:SUPER_SECRET_PW@dbhost;databaseName=d',
+      'jdbc:sqlserver://sa:p@ssSUPER_SECRET_PW@dbhost;databaseName=d',
+      'jdbc:sqlserver://SUPER_SECRET_PW@dbhost;databaseName=d',
+      'jdbc:sqlserver://sa:SUPER_SECRET_PW/slash@dbhost;databaseName=d',
+      'jdbc:sqlserver://h;password={SUPER_SECRET_PW;unclosed',
+      'jdbc:sqlserver://h;password={SUPER_SECRET_PW}trailing;databaseName=a',
+      'jdbc:sqlserver://h;password={SUPER_SECRET_PW;a=b};encrypt=strict',
       'jdbc:postgresql://sa:SUPER_SECRET_PW@h:5432/db?password=SUPER_SECRET_PW',
     ])('never exposes embedded secrets in parse errors: %s', (url) => {
       let errorMessage = '';

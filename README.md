@@ -229,7 +229,7 @@ Key translation details:
 
 #### Supported SQL Server JDBC URL Properties
 
-Property names are matched case-insensitively and URL-encoded values are decoded:
+Property names are matched case-insensitively, Microsoft JDBC brace-escaped values (`{...}`, with `}}` for a literal `}`) are unwrapped verbatim, and unbraced URL-encoded values are decoded:
 
 | JDBC fragment | Skyway field | Notes |
 |---|---|---|
