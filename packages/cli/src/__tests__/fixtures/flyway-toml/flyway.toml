@@ -1,0 +1,15 @@
+[environments.default]
+url = "jdbc:sqlserver://localhost:1433;databaseName=skyway_fixture;encrypt=false;trustServerCertificate=true;loginTimeout=30"
+user = "sa"
+password = "${DB_PASSWORD}"
+
+[flyway]
+locations = ["filesystem:./migrations"]
+defaultSchema = "dbo"
+table = "flyway_schema_history"
+baselineOnMigrate = true
+baselineVersion = "000"
+
+[flyway.placeholders]
+defaultSchema = "dbo"
+myKey = "skyway_dropin"

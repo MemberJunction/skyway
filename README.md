@@ -13,7 +13,7 @@ Flyway is the gold standard for database migrations, but it requires a Java runt
 - **Multi-dialect** — SQL Server and PostgreSQL via dialect-specific provider packages; the engine itself is dialect-agnostic
 - **Transaction safety** — wraps migrations in database transactions (both dialects support transactional DDL)
 - **Dual interface** — use as a library in your application or as a standalone CLI tool
-- **Drop-in replacement** — point Skyway at your existing Flyway migration files and it just works
+- **Drop-in replacement** — point Skyway at your existing Flyway migration files *and* Flyway 10+ `flyway.toml` config files and it just works (see [Configuration Files](#configuration-files) for the supported subset and documented exceptions)
 
 ## Packages
 
@@ -125,9 +125,28 @@ skyway migrate --dry-run
 skyway migrate --quiet
 ```
 
-### Configuration File
+### Configuration Files
 
-Create a `skyway.json` in your project root. Both camelCase and PascalCase keys are supported:
+Skyway automatically discovers configuration files in the working directory in the following order (first match wins), or loads an explicit path via `--config <path>`:
+
+1. `skyway.json` — Skyway schema (JSON, PascalCase or camelCase keys)
+2. `skyway.config.json` — Skyway schema (JSON)
+3. `skyway.toml` — Skyway schema (TOML, PascalCase or camelCase keys)
+4. `flyway.toml` — Flyway 10+ schema (TOML, automatically translated to Skyway config)
+5. `skyway.config.js` — Skyway schema (CommonJS module)
+6. `skyway.config.cjs` — Skyway schema (CommonJS module)
+
+Format detection is strictly by filename (`flyway.toml` uses the Flyway translator; `skyway.toml` uses the native Skyway schema). A `.env` file in the working directory is loaded automatically if present.
+
+> **Note for flag/env-only PostgreSQL runs:** Auto-discovery runs before `--dialect`, CLI flags, and environment variables are applied. If your working directory contains a Flyway `flyway.toml` (for example with a `jdbc:postgresql://` URL) and you invoke Skyway with flags or environment variables alone (such as `skyway migrate --dialect postgresql --server ... --database ...`), Skyway will still auto-load `flyway.toml` and fail fast because `flyway.toml` currently supports `jdbc:sqlserver://` URLs only. To bypass an auto-discovered `flyway.toml`, add a `skyway.json` (even `{}`) or `skyway.toml` so it wins auto-discovery, or pass `--config <other file>`.
+
+#### Environment Variable Interpolation (`${ENV_VAR}` / `${env.ENV_VAR}`)
+
+String values in **all** config formats (JSON, JS/CJS, and TOML) support `${ENV_VAR}` interpolation against `process.env` (including variables loaded from `.env`). In `flyway.toml`, Flyway's native `${env.ENV_VAR}` resolver syntax is also accepted alongside `${ENV_VAR}`. Interpolation applies only to string values (never to keys, numbers, or booleans); unambiguous interpolated strings for typed Skyway fields (such as `Port = "${MYPORT}"`, numeric timeouts, and `"true"`/`"false"` booleans) are coerced to their target types, while invalid values fail fast naming the key and file. Referencing an undefined environment variable fails fast with an error naming the missing variable.
+
+#### Native Skyway Config (`skyway.json` / `skyway.toml`)
+
+Create a `skyway.json` (or `skyway.toml`) in your project root. Both camelCase and PascalCase keys are supported:
 
 ```json
 {
@@ -151,6 +170,93 @@ Create a `skyway.json` in your project root. Both camelCase and PascalCase keys 
     "TransactionMode": "per-migration"
 }
 ```
+
+The equivalent `skyway.toml`:
+
+```toml
+TransactionMode = "per-migration"
+
+[Database]
+Server = "localhost"
+Port = 1433
+Database = "my_app"
+User = "sa"
+Password = "${SQL_PASSWORD}"
+
+[Migrations]
+Locations = ["./migrations"]
+DefaultSchema = "dbo"
+HistoryTable = "flyway_schema_history"
+BaselineOnMigrate = true
+BaselineVersion = "1"
+
+[Placeholders]
+"flyway:defaultSchema" = "dbo"
+```
+
+#### Drop-In Flyway 10+ Config (`flyway.toml`)
+
+Skyway reads Flyway 10+ `flyway.toml` files directly — no manual translation required:
+
+```toml
+[environments.default]
+url = "jdbc:sqlserver://localhost:1433;databaseName=my_app;encrypt=true;trustServerCertificate=true;loginTimeout=30"
+user = "sa"
+password = "${DB_PASSWORD}"
+
+[flyway]
+# Selects [environments.<name>]; defaults to "default" when omitted
+environment = "default"
+locations = ["filesystem:./migrations"]
+defaultSchema = "dbo"
+table = "flyway_schema_history"
+baselineOnMigrate = true
+baselineVersion = "1"
+outOfOrder = false
+
+[flyway.placeholders]
+# Imported verbatim (unprefixed) — resolves ${defaultSchema} and ${myKey} in SQL
+defaultSchema = "dbo"
+myKey = "value"
+```
+
+Key translation details:
+
+- **`[flyway].environment`** selects the active `[environments.<name>]` block (defaults to `default`). Pointing to a missing environment fails fast and lists available environments.
+- **Environment variable syntax**: both `${VAR}` and Flyway's `${env.VAR}` resolver syntax are supported in `flyway.toml` (inactive `[environments.<other>]` blocks are left uninterpolated).
+- **TLS defaults**: when `encrypt` or `trustServerCertificate` is omitted from a `flyway.toml` JDBC URL, Skyway applies Microsoft SQL Server JDBC Driver 10.2+ defaults (`Encrypt = true`, `TrustServerCertificate = false`) so migrating Flyway projects do not silently lose encryption or certificate validation. Pass `encrypt=false` or `trustServerCertificate=true` in the URL (or `--trust-server-certificate` on the CLI) to override.
+- **`[flyway].locations`** transparently strips the `filesystem:` prefix and passes plain paths through verbatim.
+- **`[flyway.placeholders]`** keys are imported verbatim without adding a `flyway:` prefix, alongside built-in `${flyway:*}` placeholders.
+- Unrecognised keys under `[flyway]` (such as `mixed` or `cleanDisabled`) and unrecognised JDBC URL properties (such as `packetSize`) log a warning and are ignored rather than breaking drop-in usage.
+
+#### Supported SQL Server JDBC URL Properties
+
+Property names are matched case-insensitively, Microsoft JDBC brace-escaped values (`{...}`, with `}}` for a literal `}`) are unwrapped verbatim, and unbraced URL-encoded values are decoded:
+
+| JDBC fragment | Skyway field | Notes |
+|---|---|---|
+| `jdbc:sqlserver://HOST` or `;serverName=HOST` | `Database.Server` | Required prefix (`jdbc:sqlserver://`); host may be specified in the URL authority, via `;serverName=HOST`, or both (last wins). Non-`jdbc:sqlserver://` URLs error |
+| `:PORT` or `;portNumber=PORT` / `;port=PORT` | `Database.Port` | Optional; defaults to `1433`. Later property overrides an authority `:PORT` |
+| `\INSTANCE` or `;instanceName=INSTANCE` | Appended to `Database.Server` | `tedious` accepts `host\instance` when no explicit port is given; if both a named instance and an explicit port (`:PORT`, `portNumber`, or `port`) are present, the explicit port takes precedence and the instance name is ignored with a warning (matching Microsoft's SQL Server JDBC driver) |
+| `;databaseName=X` (or `;database=X`) | `Database.Database` | |
+| `;encrypt=true\|false` | `Database.Options.Encrypt` | Optional; defaults to `true` in `flyway.toml` (matching Microsoft JDBC Driver 10.2+) |
+| `;trustServerCertificate=true\|false` | `Database.Options.TrustServerCertificate` | Optional; defaults to `false` in `flyway.toml` (matching Microsoft JDBC Driver 10.2+) |
+| `;loginTimeout=N` | `Database.Options.ConnectionTimeout` | Converted from seconds to milliseconds (`N × 1000`); `0` is treated as unset (default timeout, matching Microsoft's SQL Server JDBC driver) |
+| `;applicationName=X` | `Database.Options.AppName` | Parsed by JDBC parser (when supported by config type) |
+| `;integratedSecurity=true` | **Hard error** | Windows integrated auth is not supported (see below) |
+| Any other property | Warn and skip | Logged by key name instead of silently dropped |
+
+#### Explicitly Not Supported
+
+The following Flyway features are intentionally out of scope and fail fast (or are ignored) with clear diagnostics:
+
+- **Legacy `flyway.conf`** — Flyway 10 deprecated `.conf` in favour of `flyway.toml`; only TOML is supported.
+- **Runtime `--environment` CLI flag** — use `[flyway].environment` in `flyway.toml` to select the active environment block.
+- **Windows integrated authentication (`integratedSecurity=true`)** — fails at config-load time; use SQL Server login credentials (`user` / `password`) in `[environments.<name>]`.
+- **`classpath:` location prefixes** (and non-`filesystem:` URI schemes) — JVM-only; fails at config-load time with instructions to convert to `filesystem:`.
+- **Non–SQL-Server JDBC URLs** (`jdbc:postgresql://`, `jdbc:mysql://`, etc.) — `flyway.toml` JDBC translation currently supports `jdbc:sqlserver://` only. Because `flyway.toml` is auto-discovered before `--dialect`, CLI flags, and environment variables are resolved, flag- or env-only runs in a directory containing a PostgreSQL `flyway.toml` will fail at config-load time; add a `skyway.json` (even `{}`) or `skyway.toml`, or pass `--config <other file>` to bypass it.
+- **`[flyway].schemas` / `[environments.<name>].schemas` (multi-schema management)** — ignored with a warning. Unlike Flyway, which defaults `defaultSchema` to the first entry of `schemas` when `defaultSchema` is omitted, Skyway falls back to `dbo` (which could treat a database whose history table lives in another schema as unmigrated). Set `[flyway].defaultSchema` explicitly (or pass `--schema` / `SKYWAY_SCHEMA`) when targeting a non-`dbo` schema.
+- **Non-environment Flyway property resolvers** (such as `${vault...}`, `${awsSecretsManager...}`, `${gcpSecretManager...}`) — only `${VAR}` and `${env.VAR}` environment variable interpolation are supported.
 
 ### Lock Timeout
 
@@ -216,6 +322,7 @@ Skyway aims for compatibility with Flyway's behavior and artifacts:
 | Feature | Status |
 |---------|--------|
 | `flyway_schema_history` table | Compatible |
+| `flyway.toml` configuration (Flyway 10+) | Supported (SQL Server JDBC URLs, `[environments.*]`, `[flyway]`, `[flyway.placeholders]`) |
 | CRC32 checksums | Compatible |
 | Versioned migrations (`V`) | Supported |
 | Baseline migrations (`B`) | Supported |

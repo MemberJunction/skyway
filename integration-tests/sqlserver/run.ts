@@ -11,6 +11,7 @@
  *   6. Clean (drops all objects + history table)
  *   7. Duplicate-version detection (see duplicate-version-smoke.ts)
  *   8. LockTimeout (blocked migration fails fast; see lock-timeout-smoke.ts)
+ *   9. Flyway 10+ flyway.toml drop-in support (see flyway-toml-smoke.ts)
  *
  * Reads connection details from env vars so the same script runs in CI
  * (with a service container) or locally:
@@ -32,6 +33,7 @@ import { Skyway } from '../../packages/core/src/index';
 import { SqlServerProvider } from '../../packages/sqlserver/src/index';
 import { runDuplicateVersionSmoke } from './duplicate-version-smoke';
 import { runLockTimeoutSmoke } from './lock-timeout-smoke';
+import { runFlywayTomlSmoke } from './flyway-toml-smoke';
 
 const DB_CONFIG = {
   Dialect: 'sqlserver' as const,
@@ -125,6 +127,10 @@ async function main() {
     // Phase 8 — LockTimeout fails a blocked migration fast (own temp dir, leaves DB clean)
     console.log('\n--- 8. LockTimeout ---');
     failures += await runLockTimeoutSmoke(DB_CONFIG);
+
+    // Phase 9 — Flyway 10+ flyway.toml drop-in support (own temp dir, leaves DB clean)
+    console.log('\n--- 9. Flyway TOML drop-in ---');
+    failures += await runFlywayTomlSmoke(DB_CONFIG);
 
     if (failures > 0) {
       console.log(`\n=== FAILED — ${failures} assertion(s) failed ===`);
