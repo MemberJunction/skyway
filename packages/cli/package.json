@@ -33,11 +33,12 @@
   },
   "dependencies": {
     "@memberjunction/skyway-core": "^0.9.0",
-    "@memberjunction/skyway-sqlserver": "^0.9.0",
     "@memberjunction/skyway-postgres": "^0.9.0",
-    "commander": "^12.1.0",
+    "@memberjunction/skyway-sqlserver": "^0.9.0",
     "chalk": "^4.1.2",
-    "dotenv": "^16.4.5"
+    "commander": "^12.1.0",
+    "dotenv": "^16.4.5",
+    "smol-toml": "^1.9.1"
   },
   "devDependencies": {
     "@types/node": "^20.0.0",

@@ -1,0 +1,193 @@
+import { describe, it, expect } from 'vitest';
+import { ParseJdbcSqlServerUrl } from '../jdbc-url';
+
+describe('ParseJdbcSqlServerUrl', () => {
+  describe('standard URLs and authority parsing', () => {
+    it('parses host, port, databaseName, encrypt, and trustServerCertificate', () => {
+      const result = ParseJdbcSqlServerUrl(
+        'jdbc:sqlserver://localhost:1433;databaseName=app;encrypt=true;trustServerCertificate=true'
+      );
+      expect(result).toEqual({
+        Server: 'localhost',
+        Port: 1433,
+        Database: 'app',
+        Options: {
+          Encrypt: true,
+          TrustServerCertificate: true,
+        },
+        Warnings: [],
+      });
+    });
+
+    it('defaults port to 1433 when omitted', () => {
+      const result = ParseJdbcSqlServerUrl('jdbc:sqlserver://db.example.com;databaseName=app');
+      expect(result).toEqual({
+        Server: 'db.example.com',
+        Port: 1433,
+        Database: 'app',
+        Warnings: [],
+      });
+    });
+
+    it('parses custom port', () => {
+      const result = ParseJdbcSqlServerUrl('jdbc:sqlserver://db.example.com:14330;databaseName=app');
+      expect(result.Server).toBe('db.example.com');
+      expect(result.Port).toBe(14330);
+      expect(result.Database).toBe('app');
+    });
+
+    it('handles empty property list', () => {
+      const result = ParseJdbcSqlServerUrl('jdbc:sqlserver://localhost');
+      expect(result).toEqual({
+        Server: 'localhost',
+        Port: 1433,
+        Warnings: [],
+      });
+    });
+
+    it('handles trailing semicolon and empty segments cleanly', () => {
+      const result = ParseJdbcSqlServerUrl('jdbc:sqlserver://localhost:1433;databaseName=app;');
+      expect(result).toEqual({
+        Server: 'localhost',
+        Port: 1433,
+        Database: 'app',
+        Warnings: [],
+      });
+    });
+
+    it('appends named instance to Server', () => {
+      const result = ParseJdbcSqlServerUrl('jdbc:sqlserver://hostA\\SQLEXPRESS;databaseName=a');
+      expect(result).toEqual({
+        Server: 'hostA\\SQLEXPRESS',
+        Port: 1433,
+        Database: 'a',
+        Warnings: [],
+      });
+    });
+
+    it('parses named instance combined with explicit port', () => {
+      const result = ParseJdbcSqlServerUrl('jdbc:sqlserver://hostA\\SQLEXPRESS:1434;databaseName=a');
+      expect(result).toEqual({
+        Server: 'hostA\\SQLEXPRESS',
+        Port: 1434,
+        Database: 'a',
+        Warnings: [],
+      });
+    });
+  });
+
+  describe('property parsing and mapping', () => {
+    it('matches property names case-insensitively', () => {
+      const result = ParseJdbcSqlServerUrl('jdbc:sqlserver://h;DATABASENAME=a;EnCrYpT=false;TrustServerCertificate=FALSE');
+      expect(result.Server).toBe('h');
+      expect(result.Database).toBe('a');
+      expect(result.Options).toEqual({
+        Encrypt: false,
+        TrustServerCertificate: false,
+      });
+      expect(result.Warnings).toEqual([]);
+    });
+
+    it('converts loginTimeout from seconds to milliseconds', () => {
+      const result = ParseJdbcSqlServerUrl('jdbc:sqlserver://h;databaseName=a;loginTimeout=30');
+      expect(result.Options?.ConnectionTimeout).toBe(30000);
+      expect(result.Warnings).toEqual([]);
+    });
+
+    it('maps applicationName to Options.AppName', () => {
+      const result = ParseJdbcSqlServerUrl('jdbc:sqlserver://h;databaseName=a;applicationName=MyService');
+      expect(result.Options?.AppName).toBe('MyService');
+      expect(result.Warnings).toEqual([]);
+    });
+
+    it('decodes URL-encoded property values', () => {
+      const result = ParseJdbcSqlServerUrl(
+        'jdbc:sqlserver://h;databaseName=my%20app;applicationName=App%20One%3BDev'
+      );
+      expect(result.Database).toBe('my app');
+      expect(result.Options?.AppName).toBe('App One;Dev');
+    });
+
+    it('splits properties on the first equals sign only (multi-= value)', () => {
+      const result = ParseJdbcSqlServerUrl(
+        'jdbc:sqlserver://h;databaseName=db=v1;applicationName=k1=v1=v2'
+      );
+      expect(result.Database).toBe('db=v1');
+      expect(result.Options?.AppName).toBe('k1=v1=v2');
+    });
+
+    it('accepts integratedSecurity=false without error or warning', () => {
+      const result = ParseJdbcSqlServerUrl('jdbc:sqlserver://h;databaseName=a;integratedSecurity=false');
+      expect(result.Server).toBe('h');
+      expect(result.Database).toBe('a');
+      expect(result.Warnings).toEqual([]);
+    });
+
+    it('collects unrecognised properties into Warnings without failing', () => {
+      const result = ParseJdbcSqlServerUrl(
+        'jdbc:sqlserver://h;databaseName=a;packetSize=4096;multiSubnetFailover=true'
+      );
+      expect(result.Server).toBe('h');
+      expect(result.Database).toBe('a');
+      expect(result.Warnings).toHaveLength(2);
+      expect(result.Warnings[0]).toContain('packetSize');
+      expect(result.Warnings[1]).toContain('multiSubnetFailover');
+    });
+  });
+
+  describe('error handling', () => {
+    it('hard-errors on integratedSecurity=true with the design-D2 message', () => {
+      expect(() =>
+        ParseJdbcSqlServerUrl('jdbc:sqlserver://h;databaseName=a;integratedSecurity=true')
+      ).toThrow(
+        'flyway.url contains integratedSecurity=true. Skyway does not support Windows integrated authentication — replace with a SQL login (`user`/`password`) in `[environments.X]`, or use a SQL Server user.'
+      );
+    });
+
+    it('hard-errors on integratedSecurity=TRUE case-insensitively', () => {
+      expect(() =>
+        ParseJdbcSqlServerUrl('jdbc:sqlserver://h;databaseName=a;INTEGRATEDSECURITY=TRUE')
+      ).toThrow(/Windows integrated authentication/);
+    });
+
+    it('hard-errors on non-SQL-Server PostgreSQL URL', () => {
+      expect(() =>
+        ParseJdbcSqlServerUrl('jdbc:postgresql://h:5432/db')
+      ).toThrow(/only jdbc:sqlserver:\/\//i);
+    });
+
+    it('hard-errors on MySQL and arbitrary non-JDBC URLs', () => {
+      expect(() => ParseJdbcSqlServerUrl('jdbc:mysql://h:3306/db')).toThrow(/jdbc:sqlserver:\/\//i);
+      expect(() => ParseJdbcSqlServerUrl('http://localhost:1433')).toThrow(/jdbc:sqlserver:\/\//i);
+      expect(() => ParseJdbcSqlServerUrl('')).toThrow(/jdbc:sqlserver:\/\//i);
+    });
+
+    it.each([
+      'jdbc:sqlserver://',
+      'jdbc:sqlserver://;databaseName=a',
+      'jdbc:sqlserver://:1433;databaseName=a',
+      'jdbc:sqlserver://host:;databaseName=a',
+      'jdbc:sqlserver://host:abc;databaseName=a',
+      'jdbc:sqlserver://host:99999;databaseName=a',
+      'jdbc:sqlserver://host:0;databaseName=a',
+      'jdbc:sqlserver://\\SQLEXPRESS;databaseName=a',
+      'jdbc:sqlserver://host\\;databaseName=a',
+      'jdbc:sqlserver://host\\inst1\\inst2;databaseName=a',
+      'jdbc:sqlserver://host/db',
+    ])('hard-errors on malformed authority: %s', (url) => {
+      expect(() => ParseJdbcSqlServerUrl(url)).toThrow();
+    });
+
+    it.each([
+      'jdbc:sqlserver://h;notakeyvalue',
+      'jdbc:sqlserver://h;=value',
+      'jdbc:sqlserver://h;encrypt=maybe',
+      'jdbc:sqlserver://h;trustServerCertificate=yes',
+      'jdbc:sqlserver://h;loginTimeout=-5',
+      'jdbc:sqlserver://h;loginTimeout=abc',
+      'jdbc:sqlserver://h;databaseName=%E0%A4%A',
+    ])('hard-errors on malformed property: %s', (url) => {
+      expect(() => ParseJdbcSqlServerUrl(url)).toThrow();
+    });
+  });
+});

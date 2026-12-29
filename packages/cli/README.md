@@ -79,9 +79,11 @@ skyway migrate --quiet
 | `--config <path>` | Path to config file |
 | `--placeholder <key=value>` | Set a placeholder (repeatable) |
 
-## Configuration File
+## Configuration Files
 
-Create a `skyway.json` in your project root instead of passing flags:
+Skyway auto-discovers config files in order (`skyway.json`, `skyway.config.json`, `skyway.toml`, `flyway.toml`, `skyway.config.js`, `skyway.config.cjs`), or loads an explicit file via `--config <path>`.
+
+Create a `skyway.json` or `skyway.toml` in your project root, or point Skyway directly at an existing Flyway 10+ `flyway.toml`:
 
 ```json
 {
@@ -105,7 +107,7 @@ Create a `skyway.json` in your project root instead of passing flags:
 }
 ```
 
-Environment variables in `${...}` syntax are expanded. A `.env` file is also loaded automatically if present.
+Environment variables in `${VAR}` syntax are expanded across JSON, JS/CJS, and TOML config files (missing variables fail fast with an error naming the variable). A `.env` file is also loaded automatically if present. See the [root README](../../README.md#configuration-files) for the full `flyway.toml` key mapping and SQL Server JDBC URL property table.
 
 ## Also Available
 
